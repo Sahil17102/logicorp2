@@ -888,6 +888,22 @@ function findOrderForRequest(req, data = readData()) {
   ));
 }
 
+function orderWithDocumentContext(order, data = readData()) {
+  const storedPickup = (data.pickupAddresses || []).find((item) => (
+    String(item.id) === String(order.pickupAddressId) ||
+    String(item.providerPickupAddressId || "") === String(order.pickupAddressId)
+  ));
+  const snapshotPickup = addressLines(order.pickupAddress || {}).length ? order.pickupAddress : null;
+  const manualCourier = String(order.courierId || "").startsWith("manual-courier-")
+    ? (data.manualCouriers || []).find((item) => item.id === order.courierId)
+    : null;
+  return {
+    ...order,
+    pickupAddress: storedPickup || snapshotPickup || {},
+    courierName: manualCourier?.name || order.courierName,
+  };
+}
+
 function pdfEscape(value) {
   return String(value ?? "").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
@@ -945,18 +961,23 @@ function drawWrapped(ops, x, y, text, options = {}) {
 }
 
 function addressLines(address = {}) {
-  return [
+  const identityAndAddress = [
     address.contactName || address.buyerName || address.name || address.nickname || "",
     [address.phone, address.email].filter(Boolean).join(" | "),
     [address.addressLine1 || address.address, address.addressLine2].filter(Boolean).join(", "),
     [address.city, address.state, address.pincode].filter(Boolean).join(", "),
-    address.country || "India",
   ].filter(Boolean);
+  return identityAndAddress.length ? [...identityAndAddress, address.country || "India"] : [];
 }
 
 function orderAmount(order) {
   const invoice = Array.isArray(order.invoices) ? order.invoices[0] : null;
   return toNumber(invoice?.invoiceValue || order.totalAmount || order.orderAmount || order.codAmount || 0);
+}
+
+function orderWeightKg(order) {
+  const rawWeight = toNumber(order.chargeableWeight || order.weight);
+  return round(rawWeight > 100 ? rawWeight / 1000 : rawWeight, 3);
 }
 
 function orderProducts(order) {
@@ -982,18 +1003,35 @@ function docHeaderOps(title, subtitle = "") {
 }
 
 function barcodeOps(value, x, y, width, height) {
-  const text = String(value || "LOGICORP").toUpperCase();
+  const patterns = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213", "221312", "231212",
+    "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132", "221231", "213212", "223112", "312131",
+    "311222", "321122", "321221", "312212", "322112", "322211", "212123", "212321", "232121", "111323", "131123", "131321",
+    "112313", "132113", "132311", "211313", "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121",
+    "313121", "211331", "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111",
+    "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214", "112412", "122114",
+    "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111", "111242", "121142", "121241", "114212",
+    "124112", "124211", "411212", "421112", "421211", "212141", "214121", "412121", "111143", "111341", "131141", "114113",
+    "114311", "411113", "411311", "113141", "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+  ];
+  const text = String(value || "LOGICORP").replace(/[^\x20-\x7E]/g, "").slice(0, 42) || "LOGICORP";
+  const values = [104, ...[...text].map((char) => char.charCodeAt(0) - 32)];
+  const checksum = values.reduce((sum, code, index) => sum + (index ? code * index : code), 0) % 103;
+  values.push(checksum, 106);
+  const quietModules = 20;
+  const moduleCount = values.reduce((sum, code) => sum + [...patterns[code]].reduce((total, digit) => total + Number(digit), 0), 0) + quietModules;
+  const moduleWidth = (width - 12) / moduleCount;
   const ops = [pdfRectOp(x, y, width, height)];
-  let cursor = x + 8;
-  [...text].forEach((char, index) => {
-    const code = char.charCodeAt(0) + index;
-    const barWidth = (code % 3) + 1;
-    if (cursor + barWidth < x + width - 8 && code % 2 === 0) {
-      ops.push(`0 0 0 rg ${cursor} ${y + 8} ${barWidth} ${height - 16} re f`);
-    }
-    cursor += barWidth + 2;
+  let cursor = x + 6 + (quietModules / 2 * moduleWidth);
+  values.forEach((code) => {
+    [...patterns[code]].forEach((digit, index) => {
+      const segmentWidth = Number(digit) * moduleWidth;
+      if (index % 2 === 0) ops.push(`0 0 0 rg ${cursor.toFixed(3)} ${(y + 24).toFixed(3)} ${segmentWidth.toFixed(3)} ${(height - 32).toFixed(3)} re f`);
+      cursor += segmentWidth;
+    });
   });
-  ops.push(pdfTextOp(x + 10, y + 10, text, { size: 10, font: "F2", max: 42 }));
+  const estimatedTextWidth = text.length * 5.2;
+  ops.push(pdfTextOp(Math.max(x + 8, x + ((width - estimatedTextWidth) / 2)), y + 9, text, { size: 9, font: "F2", max: 42 }));
   return ops;
 }
 
@@ -1051,24 +1089,24 @@ function labelPageOps(order, pageTitle = "Shipping Label") {
   pickupLines.forEach((line, index) => {
     y = drawWrapped(ops, 328, y, line, { size: index === 0 ? 12 : 9, font: index === 0 ? "F2" : "F1", maxChars: 29, maxLines: 2 });
   });
-  ops.push(pdfFillRectOp(56, 344, 478, 32, [0.08, 0.20, 0.42]));
-  ops.push("1 1 1 rg", pdfTextOp(70, 355, "SHIPMENT DETAILS", { size: 12, font: "F2", max: 30 }), "0 0 0 rg");
+  ops.push(pdfFillRectOp(56, 416, 478, 32, [0.08, 0.20, 0.42]));
+  ops.push("1 1 1 rg", pdfTextOp(70, 427, "SHIPMENT DETAILS", { size: 12, font: "F2", max: 30 }), "0 0 0 rg");
   const rows = [
     ["Order Type", order.orderType || "B2C"],
     ["Status", order.status || "Created"],
-    ["Weight", `${order.chargeableWeight || order.weight || 0} kg`],
+    ["Weight", `${orderWeightKg(order)} kg`],
     ["Dimensions", `${order.length || 0} x ${order.breadth || 0} x ${order.height || 0} cm`],
     ["COD Amount", formatInr(order.codAmount || 0)],
   ];
   rows.forEach((row, index) => {
-    const rowY = 316 - (index * 28);
+    const rowY = 388 - (index * 28);
     ops.push(pdfLineOp(56, rowY + 18, 534, rowY + 18));
     ops.push(pdfTextOp(70, rowY, row[0], { size: 9, font: "F2", max: 18 }));
     ops.push(pdfTextOp(180, rowY, row[1], { size: 9, max: 42 }));
   });
-  ops.push(pdfTextOp(70, 154, "Products", { size: 11, font: "F2", max: 16 }));
+  ops.push(pdfTextOp(70, 224, "Products", { size: 11, font: "F2", max: 16 }));
   orderProducts(order).slice(0, 4).forEach((item, index) => {
-    ops.push(pdfTextOp(70, 136 - (index * 16), `${index + 1}. ${item.name || item.productName || "Item"} x ${item.quantity || item.qty || 1}`, { size: 9, max: 70 }));
+    ops.push(pdfTextOp(70, 206 - (index * 16), `${index + 1}. ${item.name || item.productName || "Item"} x ${item.quantity || item.qty || 1}`, { size: 9, max: 70 }));
   });
   ops.push(pdfTextOp(70, 64, "If undelivered, return this shipment to the pickup address above.", { size: 8, max: 80 }));
   return ops.join("\n");
@@ -4315,10 +4353,11 @@ app.get("/api/orders/:id/label", (req, res) => {
   const data = readData();
   const order = findOrderForRequest(req, data);
   if (!order) return res.status(404).json({ error: "Order not found" });
+  const documentOrder = orderWithDocumentContext(order, data);
   return sendPdfBuffer(
     res,
     `label-${order.awb || order.orderId || order.id}.pdf`,
-    makePdf([labelPageOps(order)]),
+    makePdf([labelPageOps(documentOrder)]),
   );
 });
 
@@ -4326,10 +4365,11 @@ app.get("/api/orders/:id/invoice", (req, res) => {
   const data = readData();
   const order = findOrderForRequest(req, data);
   if (!order) return res.status(404).json({ error: "Order not found" });
+  const documentOrder = orderWithDocumentContext(order, data);
   return sendPdfBuffer(
     res,
     `invoice-${order.orderId || order.id}.pdf`,
-    makePdf([invoicePageOps(order)]),
+    makePdf([invoicePageOps(documentOrder)]),
   );
 });
 
@@ -4344,7 +4384,7 @@ app.post("/api/orders/bulk-labels", (req, res) => {
   return sendPdfBuffer(
     res,
     `labels-${orders.length}.pdf`,
-    makePdf(orders.map((order, index) => labelPageOps(order, `Label ${index + 1} of ${orders.length}`))),
+    makePdf(orders.map((order, index) => labelPageOps(orderWithDocumentContext(order, data), `Label ${index + 1} of ${orders.length}`))),
   );
 });
 
