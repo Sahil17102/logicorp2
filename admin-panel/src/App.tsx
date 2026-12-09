@@ -28,6 +28,8 @@ import SupportTicketDetailPage from "@/features/support-tickets/components/Suppo
 import NotificationSettingsPage from "@/features/notification-settings";
 import NotificationsInboxPage from "@/features/notifications";
 import AccountSettingsPage from "@/features/account";
+import ManualCouriersPage from "@/features/manual-couriers";
+import ManualShipmentsPage from "@/features/manual-couriers/ShipmentsPage";
 
 export default function App() {
   return (
@@ -48,6 +50,7 @@ export default function App() {
         {/* Operations */}
         <Route path="ops/ndr" element={<NdrPage />} />
         <Route path="ops/rto" element={<RtoPage />} />
+        <Route path="manual-couriers/shipments" element={<SuperadminRoute><ManualShipmentsPage /></SuperadminRoute>} />
 
         {/* Management */}
         <Route path="users-management" element={<UsersPage />} />
@@ -56,6 +59,7 @@ export default function App() {
 
         {/* Shipping Management — superadmin only */}
         <Route path="couriers" element={<SuperadminRoute><CouriersPage /></SuperadminRoute>} />
+        <Route path="manual-couriers" element={<SuperadminRoute><ManualCouriersPage /></SuperadminRoute>} />
         <Route path="service-providers" element={<SuperadminRoute><ServiceProvidersPage /></SuperadminRoute>} />
         <Route path="serviceability" element={<SuperadminRoute><ServiceabilityPage /></SuperadminRoute>} />
         <Route path="pricing/b2c" element={<SuperadminRoute><B2cPricingPage /></SuperadminRoute>} />

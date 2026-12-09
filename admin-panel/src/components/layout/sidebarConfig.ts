@@ -76,6 +76,7 @@ export const sidebarConfig: SidebarEntry[] = [
       { label: "Failed Deliveries (NDR)", path: "/ops/ndr", icon: AlertTriangle },
       { label: "Returns (RTO)", path: "/ops/rto", icon: Undo2 },
       { label: "Order Tracking", path: "/order-tracking", icon: Search },
+      { label: "Manual Shipments", path: "/manual-couriers/shipments", icon: PackageOpen, requiresRole: "superadmin" },
     ],
   },
 
@@ -107,6 +108,7 @@ export const sidebarConfig: SidebarEntry[] = [
     requiresRole: "superadmin",
     items: [
       { label: "Couriers", path: "/couriers", icon: Truck },
+      { label: "Manual Couriers", path: "/manual-couriers", icon: Truck },
       { label: "Service Providers", path: "/service-providers", icon: Wrench },
       { label: "Serviceability", path: "/serviceability", icon: MapPin },
       { label: "B2C Pricing", path: "/pricing/b2c", icon: CreditCard },

@@ -3522,6 +3522,164 @@ async function assertBookableB2cCourier(order, deliveryPartnerId) {
   );
 }
 
+function ensureManualCourierStore(data = readData()) {
+  let changed = false;
+  if (!Array.isArray(data.manualCouriers)) {
+    data.manualCouriers = [];
+    changed = true;
+  }
+  if (!Array.isArray(data.manualShipments)) {
+    data.manualShipments = [];
+    changed = true;
+  }
+  return changed ? writeData(data) : data;
+}
+
+function cleanManualCourierPayload(payload = {}, existing = null) {
+  const name = String(payload.name ?? existing?.name ?? "").trim();
+  const internalCode = String(payload.internalCode ?? existing?.internalCode ?? "")
+    .trim().toUpperCase().replace(/[^A-Z0-9_-]+/g, "_");
+  const minWeightKg = toNumber(payload.minWeightKg ?? existing?.minWeightKg, 0.5);
+  const maxWeightKg = toNumber(payload.maxWeightKg ?? existing?.maxWeightKg, 30);
+  const serviceTypes = [...new Set((payload.serviceTypes ?? existing?.serviceTypes ?? ["b2c"])
+    .map((item) => String(item).toLowerCase()).filter((item) => ["b2c", "b2b"].includes(item)))];
+  const paymentModes = [...new Set((payload.paymentModes ?? existing?.paymentModes ?? ["prepaid", "cod"])
+    .map((item) => String(item).toLowerCase()).filter((item) => ["prepaid", "cod"].includes(item)))];
+  const allIndia = Boolean(payload.allIndia ?? existing?.allIndia ?? false);
+  const pincodes = allIndia ? [] : [...new Set((payload.pincodes ?? existing?.pincodes ?? [])
+    .map(cleanPincode).filter((item) => /^\d{6}$/.test(item)))];
+  if (!name) throw Object.assign(new Error("Courier name is required."), { status: 400 });
+  if (!internalCode) throw Object.assign(new Error("Internal code is required."), { status: 400 });
+  if (minWeightKg <= 0 || maxWeightKg < minWeightKg) {
+    throw Object.assign(new Error("Maximum weight must be greater than or equal to minimum weight."), { status: 400 });
+  }
+  if (!serviceTypes.length) throw Object.assign(new Error("Select at least one shipment type."), { status: 400 });
+  if (!paymentModes.length) throw Object.assign(new Error("Select at least one payment mode."), { status: 400 });
+  if (!allIndia && !pincodes.length) throw Object.assign(new Error("Select at least one Indian pincode or enable all-India coverage."), { status: 400 });
+  const now = nowIso();
+  return {
+    id: existing?.id || `manual-courier-${crypto.randomUUID()}`,
+    name,
+    internalCode,
+    country: "India",
+    minWeightKg,
+    maxWeightKg,
+    serviceTypes,
+    paymentModes,
+    allIndia,
+    pincodes,
+    isActive: Boolean(payload.isActive ?? existing?.isActive ?? true),
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+function manualCourierCoverageCount(courier, data) {
+  return courier.allIndia
+    ? (data.serviceabilityLocations || []).filter((item) => item.isActive !== false).length
+    : courier.pincodes.length;
+}
+
+function manualCourierResponse(query = {}) {
+  const data = ensureServiceabilityLocationsSeed(ensureManualCourierStore(readData()));
+  const search = String(query.search || "").trim().toLowerCase();
+  const status = String(query.status || "").toLowerCase();
+  let couriers = data.manualCouriers || [];
+  if (search) couriers = couriers.filter((item) => [item.name, item.internalCode, item.id].some((value) => String(value).toLowerCase().includes(search)));
+  if (status === "active") couriers = couriers.filter((item) => item.isActive);
+  if (status === "inactive") couriers = couriers.filter((item) => !item.isActive);
+  const shipments = data.manualShipments || [];
+  const rows = couriers.map((item) => ({
+    ...item,
+    pincodeCount: manualCourierCoverageCount(item, data),
+    shipmentCount: shipments.filter((shipment) => shipment.courierId === item.id).length,
+  }));
+  return {
+    couriers: rows,
+    stats: {
+      total: data.manualCouriers.length,
+      active: data.manualCouriers.filter((item) => item.isActive).length,
+      pincodeCoverage: new Set(data.manualCouriers.flatMap((item) => item.allIndia
+        ? (data.serviceabilityLocations || []).filter((location) => location.isActive !== false).map((location) => location.pincode)
+        : item.pincodes)).size,
+      shipments: shipments.length,
+    },
+  };
+}
+
+function domesticOrder(order) {
+  const country = String(order.deliveryAddress?.country || order.country || "India").trim().toLowerCase();
+  return !country || ["india", "in", "ind"].includes(country);
+}
+
+function manualShipmentRow(order, data) {
+  const shipment = (data.manualShipments || []).find((item) => item.orderId === order.id) || {};
+  const courier = (data.manualCouriers || []).find((item) => item.id === shipment.courierId) || null;
+  const merchant = allSellers(data).find((item) => item.id === order.userId) || order.user || null;
+  return {
+    ...shipment,
+    id: shipment.id || `manual-shipment-${order.id}`,
+    orderId: order.id,
+    displayOrderId: order.orderId || order.id,
+    localAwb: shipment.localAwb || "",
+    providerAwb: shipment.providerAwb || "",
+    courierId: courier?.id || null,
+    courierName: courier?.name || "Unassigned",
+    merchant: merchant ? { id: merchant.id, name: merchant.name || merchant.businessName || merchant.email, email: merchant.email } : null,
+    customer: order.deliveryAddress || {},
+    paymentType: order.paymentType || "prepaid",
+    orderType: String(order.orderType || "B2C").toLowerCase(),
+    orderAmount: toNumber(order.orderAmount),
+    freight: toNumber(order.rate?.totalCharge ?? order.rate?.freightCharge),
+    walletDebit: toNumber(order.rate?.totalCharge ?? order.rate?.freightCharge),
+    fulfilmentMode: shipment.fulfilmentMode || "unassigned",
+    status: order.status || "created",
+    bookedAt: shipment.bookedAt || order.createdAt,
+    createdAt: order.createdAt,
+  };
+}
+
+function manualShipmentsResponse(query = {}) {
+  const data = ensureManualCourierStore(readData());
+  const search = String(query.search || "").trim().toLowerCase();
+  const mode = String(query.mode || "").toLowerCase();
+  const status = String(query.status || "").toLowerCase();
+  let shipments = (data.orders || []).filter(domesticOrder).map((order) => manualShipmentRow(order, data));
+  if (search) shipments = shipments.filter((item) => [item.localAwb, item.providerAwb, item.displayOrderId, item.courierName, item.merchant?.name, item.merchant?.email, item.customer?.contactName]
+    .some((value) => String(value || "").toLowerCase().includes(search)));
+  if (mode) shipments = shipments.filter((item) => item.fulfilmentMode === mode);
+  if (status) shipments = shipments.filter((item) => item.status === status);
+  const all = (data.orders || []).filter(domesticOrder).map((order) => manualShipmentRow(order, data));
+  return {
+    shipments,
+    stats: {
+      total: all.length,
+      unassigned: all.filter((item) => item.fulfilmentMode === "unassigned").length,
+      manual: all.filter((item) => item.fulfilmentMode === "manual").length,
+      providerMapped: all.filter((item) => item.fulfilmentMode === "provider_mapped").length,
+      actionRequired: all.filter((item) => ["ndr", "lost"].includes(item.status)).length,
+    },
+  };
+}
+
+function findManualOrder(data, id) {
+  return (data.orders || []).find((item) => item.id === id || item.orderId === id || item.awb === id);
+}
+
+function upsertManualShipment(data, order, patch = {}) {
+  const current = (data.manualShipments || []).find((item) => item.orderId === order.id);
+  const next = {
+    id: current?.id || `manual-shipment-${crypto.randomUUID()}`,
+    orderId: order.id,
+    ...current,
+    ...patch,
+    createdAt: current?.createdAt || nowIso(),
+    updatedAt: nowIso(),
+  };
+  data.manualShipments = [next, ...(data.manualShipments || []).filter((item) => item.orderId !== order.id)];
+  return next;
+}
+
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.get("/api/health/config", (_req, res) => {
@@ -4314,6 +4472,182 @@ app.delete("/api/admin/b2c-pricing/:id", (req, res) => {
   data.b2cPricing = (data.b2cPricing || []).filter((item) => item.id !== req.params.id);
   writeData(data);
   res.status(204).end();
+});
+
+app.get("/api/admin/manual-couriers", (req, res) => {
+  res.json(manualCourierResponse(req.query));
+});
+
+app.post("/api/admin/manual-couriers", (req, res, next) => {
+  try {
+    const data = ensureManualCourierStore(readData());
+    const courier = cleanManualCourierPayload(req.body || {});
+    if (data.manualCouriers.some((item) => item.internalCode === courier.internalCode)) {
+      return res.status(409).json({ error: "A manual courier with this internal code already exists." });
+    }
+    data.manualCouriers = [courier, ...data.manualCouriers];
+    writeData(data);
+    return res.status(201).json({ message: "Manual courier created", courier });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.patch("/api/admin/manual-couriers/:id", (req, res, next) => {
+  try {
+    const data = ensureManualCourierStore(readData());
+    const current = data.manualCouriers.find((item) => item.id === req.params.id);
+    if (!current) return res.status(404).json({ error: "Manual courier not found" });
+    const courier = cleanManualCourierPayload(req.body || {}, current);
+    if (data.manualCouriers.some((item) => item.id !== current.id && item.internalCode === courier.internalCode)) {
+      return res.status(409).json({ error: "A manual courier with this internal code already exists." });
+    }
+    data.manualCouriers = data.manualCouriers.map((item) => item.id === current.id ? courier : item);
+    writeData(data);
+    return res.json({ message: "Manual courier updated", courier });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.patch("/api/admin/manual-couriers/:id/toggle", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  const current = data.manualCouriers.find((item) => item.id === req.params.id);
+  if (!current) return res.status(404).json({ error: "Manual courier not found" });
+  const courier = { ...current, isActive: !current.isActive, updatedAt: nowIso() };
+  data.manualCouriers = data.manualCouriers.map((item) => item.id === current.id ? courier : item);
+  writeData(data);
+  return res.json({ message: "Manual courier status updated", courier });
+});
+
+app.delete("/api/admin/manual-couriers/:id", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  if (!data.manualCouriers.some((item) => item.id === req.params.id)) return res.status(404).json({ error: "Manual courier not found" });
+  if (data.manualShipments.some((item) => item.courierId === req.params.id)) {
+    return res.status(409).json({ error: "This courier has shipments. Deactivate it instead of deleting it." });
+  }
+  data.manualCouriers = data.manualCouriers.filter((item) => item.id !== req.params.id);
+  writeData(data);
+  return res.status(204).end();
+});
+
+app.get("/api/admin/manual-shipments", (req, res) => {
+  res.json(manualShipmentsResponse(req.query));
+});
+
+app.get("/api/admin/manual-shipments/:id", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  const order = findManualOrder(data, req.params.id);
+  if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+  const row = manualShipmentRow(order, data);
+  const tracking = (data.trackingEvents || []).filter((item) => String(item.orderId) === String(order.id) || (row.localAwb && String(item.awb) === row.localAwb));
+  return res.json({ shipment: row, order, tracking });
+});
+
+app.post("/api/admin/manual-shipments/:id/assign", (req, res, next) => {
+  try {
+    const data = ensureManualCourierStore(readData());
+    const order = findManualOrder(data, req.params.id);
+    if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+    const courier = data.manualCouriers.find((item) => item.id === req.body?.courierId && item.isActive);
+    if (!courier) return res.status(400).json({ error: "Select an active manual courier." });
+    const pincode = cleanPincode(order.deliveryAddress?.pincode);
+    if (!courier.allIndia && !courier.pincodes.includes(pincode)) return res.status(400).json({ error: `Courier does not cover destination pincode ${pincode || "(missing)"}.` });
+    const orderType = String(order.orderType || "B2C").toLowerCase();
+    const payment = String(order.paymentType || "prepaid").toLowerCase();
+    const weightKg = toNumber(order.chargeableWeight || order.weight) > 100
+      ? toNumber(order.chargeableWeight || order.weight) / 1000
+      : toNumber(order.chargeableWeight || order.weight);
+    if (!courier.serviceTypes.includes(orderType)) return res.status(400).json({ error: `Courier does not support ${orderType.toUpperCase()} shipments.` });
+    if (!courier.paymentModes.includes(payment)) return res.status(400).json({ error: `Courier does not support ${payment.toUpperCase()} payments.` });
+    if (weightKg && (weightKg < courier.minWeightKg || weightKg > courier.maxWeightKg)) return res.status(400).json({ error: `Shipment weight ${weightKg} kg is outside this courier's limits.` });
+    const localAwb = String(req.body?.localAwb || "").trim() || `LC${Date.now().toString().slice(-10)}${Math.floor(Math.random() * 90 + 10)}`;
+    const shipment = upsertManualShipment(data, order, {
+      courierId: courier.id,
+      localAwb,
+      fulfilmentMode: "manual",
+      bookedAt: nowIso(),
+    });
+    const updatedOrder = { ...order, awb: order.awb || localAwb, status: order.status === "created" ? "booked" : order.status, updatedAt: nowIso() };
+    data.orders = data.orders.map((item) => item.id === order.id ? updatedOrder : item);
+    writeData(data);
+    return res.json({ message: "Shipment assigned to manual courier", shipment: manualShipmentRow(updatedOrder, data) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post("/api/admin/manual-shipments/:id/unassign", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  const order = findManualOrder(data, req.params.id);
+  if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+  upsertManualShipment(data, order, { courierId: null, fulfilmentMode: "unassigned" });
+  writeData(data);
+  return res.json({ message: "Shipment unassigned", shipment: manualShipmentRow(order, data) });
+});
+
+app.post("/api/admin/manual-shipments/:id/tracking", (req, res, next) => {
+  try {
+    const data = ensureManualCourierStore(readData());
+    const order = findManualOrder(data, req.params.id);
+    if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+    const allowed = ["booked", "pickup_initiated", "shipped", "in_transit", "out_for_delivery", "delivered", "ndr", "rto_initiated", "rto_in_transit", "rto_delivered", "cancelled", "lost"];
+    const status = String(req.body?.status || "").toLowerCase();
+    if (!allowed.includes(status)) return res.status(400).json({ error: "Select a valid tracking status." });
+    const shipment = upsertManualShipment(data, order, {});
+    const timestamp = req.body?.eventTimestamp ? new Date(req.body.eventTimestamp).toISOString() : nowIso();
+    const event = {
+      id: `manual-event-${crypto.randomUUID()}`,
+      orderId: order.id,
+      awb: shipment.localAwb || order.awb || "",
+      statusCode: status,
+      statusText: String(req.body?.customerMessage || status.replace(/_/g, " ")).trim(),
+      location: String(req.body?.location || "").trim(),
+      remarks: String(req.body?.remarks || "").trim(),
+      source: "admin",
+      eventTimestamp: timestamp,
+      createdAt: nowIso(),
+    };
+    data.trackingEvents = [event, ...(data.trackingEvents || [])].slice(0, 2000);
+    const updatedOrder = {
+      ...order,
+      status,
+      deliveredAt: status === "delivered" ? order.deliveredAt || timestamp : order.deliveredAt,
+      cancelledAt: status === "cancelled" ? order.cancelledAt || timestamp : order.cancelledAt,
+      updatedAt: nowIso(),
+    };
+    data.orders = data.orders.map((item) => item.id === order.id ? updatedOrder : item);
+    writeData(data);
+    return res.json({ message: "Tracking update published", event, shipment: manualShipmentRow(updatedOrder, data) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post("/api/admin/manual-shipments/:id/provider-booking", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  const order = findManualOrder(data, req.params.id);
+  if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+  const providerName = String(req.body?.providerName || "").trim();
+  const providerAwb = String(req.body?.providerAwb || "").trim();
+  if (!providerName || !providerAwb) return res.status(400).json({ error: "Provider name and provider AWB are required." });
+  upsertManualShipment(data, order, { providerName, providerAwb, fulfilmentMode: "provider_mapped", providerMappedAt: nowIso() });
+  writeData(data);
+  return res.json({ message: "Integrated provider booking mapped", shipment: manualShipmentRow(order, data) });
+});
+
+app.post("/api/admin/manual-shipments/:id/reconcile", (req, res) => {
+  const data = ensureManualCourierStore(readData());
+  const order = findManualOrder(data, req.params.id);
+  if (!order || !domesticOrder(order)) return res.status(404).json({ error: "Domestic shipment not found" });
+  const current = (data.manualShipments || []).find((item) => item.orderId === order.id);
+  if (!current) return res.status(400).json({ error: "Assign this shipment before reconciling AWBs." });
+  const localAwb = String(req.body?.localAwb || current.localAwb || "").trim();
+  const providerAwb = String(req.body?.providerAwb || current.providerAwb || "").trim();
+  if (!localAwb) return res.status(400).json({ error: "Local AWB is required." });
+  upsertManualShipment(data, order, { localAwb, providerAwb, reconciledAt: nowIso(), reconcileNotes: String(req.body?.notes || "").trim() });
+  writeData(data);
+  return res.json({ message: "AWB reconciliation saved", shipment: manualShipmentRow(order, data) });
 });
 
 app.get("/api/admin/dashboard", async (req, res) => {
