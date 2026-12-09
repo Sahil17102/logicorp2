@@ -2193,10 +2193,14 @@ function normalizeOrderCreatePayload(payload = {}) {
 function orderFromPayload(payload, providerResult, providerPickupAddressId, meta = {}) {
   const now = nowIso();
   const provider = meta.serviceProvider || "teampafex";
-  const idFromProvider = provider === "shadowfax"
-    ? shadowfaxOrderId(providerResult) || `shadowfax-${Date.now()}`
-    : providerOrderId(providerResult) || `provider-${Date.now()}`;
-  const awb = provider === "shadowfax" ? shadowfaxAwb(providerResult) : providerAwb(providerResult);
+  const idFromProvider = provider === "manual"
+    ? meta.providerOrderId || `manual-order-${crypto.randomUUID()}`
+    : provider === "shadowfax"
+      ? shadowfaxOrderId(providerResult) || `shadowfax-${Date.now()}`
+      : providerOrderId(providerResult) || `provider-${Date.now()}`;
+  const awb = provider === "manual"
+    ? String(meta.awb || "")
+    : provider === "shadowfax" ? shadowfaxAwb(providerResult) : providerAwb(providerResult);
   return {
     id: idFromProvider,
     userId: "demo-client-user",
@@ -3108,6 +3112,18 @@ function b2cRatesFromAdminPricing(params) {
   const rows = pricingRows.length ? pricingRows : data.b2cPricing || [];
 
   return rows.flatMap((pricing, index) => {
+    const serviceProvider = pricing.courier?.serviceProvider || "teampafex";
+    if (serviceProvider === "manual") {
+      const courierId = normalizeCourierId(pricing.courier?.id);
+      const courier = (data.manualCouriers || []).find((item) => item.id === courierId);
+      const unavailableReason = manualCourierUnavailableReason(courier, {
+        orderType: "B2C",
+        paymentType: params.paymentType,
+        pincode: params.destination,
+        weightKg: chargeableKg,
+      });
+      if (unavailableReason) return [];
+    }
     const zoneRate = (pricing.zoneRates || []).find((item) => item.zone?.code === zoneCode)
       || (pricing.zoneRates || []).find((item) => item.zone?.code === "D")
       || (pricing.zoneRates || [])[0];
@@ -3126,8 +3142,10 @@ function b2cRatesFromAdminPricing(params) {
     return [{
       courierId: providerCourierId(pricing.courier?.id),
       name: pricing.courier?.name || courierName(pricing.courier?.id),
-      serviceProvider: pricing.courier?.serviceProvider || "teampafex",
-      serviceProviderDisplayName: pricing.courier?.serviceProvider === "shadowfax" ? "Shadowfax" : "Teampafex",
+      serviceProvider,
+      serviceProviderDisplayName: serviceProvider === "manual"
+        ? "Manual Courier"
+        : serviceProvider === "shadowfax" ? "Shadowfax" : "Teampafex",
       logo: null,
       mode: pricing.mode || "surface",
       zone: { code: zoneRate.zone?.code || zoneCode, name: zoneRate.zone?.name || "National" },
@@ -3164,7 +3182,12 @@ function overlayAdminPricesOnProviderRates(providerRates, adminRates) {
 
 function bookableB2cRates(providerRates, adminRates, params) {
   if (Array.isArray(providerRates) && providerRates.length > 0) {
-    return overlayAdminPricesOnProviderRates(providerRates, adminRates);
+    const overlaid = overlayAdminPricesOnProviderRates(providerRates, adminRates);
+    const seen = new Set(overlaid.map((rate) => String(rate.courierId)));
+    const manualRates = (adminRates || []).filter((rate) => (
+      rate.serviceProvider === "manual" && !seen.has(String(rate.courierId))
+    ));
+    return [...overlaid, ...manualRates];
   }
   return adminRates.length ? adminRates : fallbackB2cRates(params);
 }
@@ -3211,6 +3234,7 @@ function listB2cPricingResponse(query = {}) {
 }
 
 async function cancelProviderOrder(order, reason = "") {
+  if (order.serviceProvider === "manual") return null;
   if (order.serviceProvider === "shadowfax") {
     const result = await shadowfaxRequest("post", "/v3/clients/orders/cancel/", {
       request_id: String(order.awb || order.orderId || order.providerOrderId),
@@ -3555,6 +3579,22 @@ function ensureManualCourierStore(data = readData()) {
     changed = true;
   }
   return changed ? writeData(data) : data;
+}
+
+function manualCourierUnavailableReason(courier, shipment = {}) {
+  if (!courier || !courier.isActive) return "Select an active manual courier.";
+  const orderType = String(shipment.orderType || "B2C").toLowerCase();
+  const paymentType = String(shipment.paymentType || "prepaid").toLowerCase();
+  const pincode = cleanPincode(shipment.pincode || shipment.destination || shipment.deliveryAddress?.pincode);
+  const weightKg = toNumber(shipment.weightKg ?? shipment.chargeableWeight ?? shipment.weight);
+  if (!courier.serviceTypes.includes(orderType)) return `Courier does not support ${orderType.toUpperCase()} shipments.`;
+  if (!courier.paymentModes.includes(paymentType)) return `Courier does not support ${paymentType.toUpperCase()} payments.`;
+  if (!/^\d{6}$/.test(pincode)) return "A valid Indian destination pincode is required.";
+  if (!courier.allIndia && !courier.pincodes.includes(pincode)) return `Courier does not cover destination pincode ${pincode}.`;
+  if (weightKg && (weightKg < courier.minWeightKg || weightKg > courier.maxWeightKg)) {
+    return `Shipment weight ${round(weightKg, 3)} kg is outside this courier's limits.`;
+  }
+  return "";
 }
 
 function cleanManualCourierPayload(payload = {}, existing = null) {
@@ -4095,12 +4135,15 @@ app.post("/api/pickup-addresses", async (req, res, next) => {
 });
 
 app.post("/api/rates/available", async (req, res) => {
-  const adminRates = b2cRatesFromAdminPricing(req.body);
+  const requestData = readData();
+  const requestUser = userFromRequest(req, requestData);
+  const rateParams = { ...req.body, plan: requestUser.plan || req.body?.plan || "basic" };
+  const adminRates = b2cRatesFromAdminPricing(rateParams);
   try {
-    const providerRates = await shippingRates(req.body, "B2C");
-    res.json({ success: true, data: bookableB2cRates(providerRates, adminRates, req.body) });
+    const providerRates = await shippingRates(rateParams, "B2C");
+    res.json({ success: true, data: bookableB2cRates(providerRates, adminRates, rateParams) });
   } catch {
-    res.json({ success: true, data: adminRates.length ? adminRates : fallbackB2cRates(req.body) });
+    res.json({ success: true, data: adminRates.length ? adminRates : fallbackB2cRates(rateParams) });
   }
 });
 
@@ -4132,6 +4175,68 @@ app.post("/api/orders", async (req, res, next) => {
     const requestData = readData();
     const requestUser = userFromRequest(req, requestData);
     const orderPayload = normalizeOrderCreatePayload(req.body);
+    const selectedCourierId = normalizeCourierId(orderPayload.courierId);
+    if (selectedCourierId.startsWith("manual-courier-")) {
+      const data = ensureManualCourierStore(requestData);
+      const courier = data.manualCouriers.find((item) => item.id === selectedCourierId);
+      const rawWeight = toNumber(orderPayload.chargeableWeight || orderPayload.weight);
+      const weightKg = rawWeight > 100 ? rawWeight / 1000 : rawWeight;
+      const unavailableReason = manualCourierUnavailableReason(courier, {
+        orderType: orderPayload.orderType,
+        paymentType: orderPayload.paymentType,
+        pincode: orderPayload.pincode,
+        weightKg,
+      });
+      if (unavailableReason) throw Object.assign(new Error(unavailableReason), { status: 400 });
+
+      const localAwb = `LC${Date.now().toString().slice(-10)}${Math.floor(Math.random() * 90 + 10)}`;
+      const rateBreakdown = calculateManualCourierRate(courier, {
+        ...orderPayload,
+        userId: requestUser.id,
+        deliveryAddress: { country: "India", pincode: orderPayload.pincode },
+      });
+      const rate = {
+        ...(orderPayload.rate || {}),
+        forward: rateBreakdown.baseCharge + rateBreakdown.additionalCharge,
+        freightCharge: rateBreakdown.baseCharge + rateBreakdown.additionalCharge,
+        codCharges: rateBreakdown.codCharge,
+        otherCharges: rateBreakdown.gst,
+        rto: rateBreakdown.rtoRate,
+        totalCharge: rateBreakdown.total,
+      };
+      const order = {
+        ...orderFromPayload({ ...orderPayload, courierId: courier.id, courierName: courier.name, rate }, {}, orderPayload.pickupAddressId, {
+          serviceProvider: "manual",
+          courierName: courier.name,
+          awb: localAwb,
+        }),
+        userId: requestUser.id,
+      };
+      upsertManualShipment(data, order, {
+        courierId: courier.id,
+        localAwb,
+        fulfilmentMode: "manual",
+        bookedAt: order.createdAt,
+        rateBreakdown,
+        freight: rateBreakdown.total,
+        walletDebit: rateBreakdown.total,
+      });
+      data.trackingEvents = [{
+        id: `manual-event-${crypto.randomUUID()}`,
+        orderId: order.id,
+        awb: localAwb,
+        statusCode: "booked",
+        statusText: "Shipment booked",
+        location: "",
+        remarks: `Booked with ${courier.name}`,
+        source: "manual_courier",
+        eventTimestamp: order.createdAt,
+        createdAt: order.createdAt,
+      }, ...(data.trackingEvents || [])].slice(0, 2000);
+      data.orders = [order, ...(data.orders || []).filter((item) => item.id !== order.id)];
+      writeData(data);
+      return res.json({ order });
+    }
     if (isShadowfaxCourierSelection(orderPayload)) {
       const { result, pickupAddressId } = await createShadowfaxOrder(orderPayload);
       const order = { ...orderFromPayload(orderPayload, result, pickupAddressId, {
