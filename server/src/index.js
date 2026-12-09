@@ -2874,6 +2874,21 @@ async function adminCouriersResponse(query = {}) {
       updatedAt: "",
     };
   });
+  const manualCouriers = ensureManualCourierStore(readData()).manualCouriers
+    .filter((courier) => courier.isActive && courier.serviceTypes.includes("b2c"))
+    .map((courier) => ({
+      id: courier.id,
+      name: courier.name,
+      serviceProvider: "manual",
+      serviceProviderDisplayName: "Manual Courier",
+      courierType: "delivery",
+      businessType: courier.serviceTypes,
+      isEnabled: courier.isActive,
+      logo: null,
+      createdAt: courier.createdAt,
+      updatedAt: courier.updatedAt,
+    }));
+  couriers = [...couriers, ...manualCouriers];
   if (query.businessType) {
     const type = String(query.businessType).toLowerCase();
     couriers = couriers.filter((courier) => courier.businessType.includes(type));
@@ -2898,7 +2913,12 @@ async function adminCouriersResponse(query = {}) {
 }
 
 function defaultCourierRef(courierId) {
-  const id = String(courierId || "").split(":").pop();
+  const raw = String(courierId || "");
+  if (raw.startsWith("manual-courier-")) {
+    const courier = ensureManualCourierStore(readData()).manualCouriers.find((item) => item.id === raw);
+    return { id: raw, name: courier?.name || "Manual Courier", serviceProvider: "manual" };
+  }
+  const id = raw.split(":").pop();
   if (String(courierId || "").startsWith("shadowfax:") || id === "forward") {
     return { id: SHADOWFAX_FORWARD_COURIER_ID, name: "Shadowfax", serviceProvider: "shadowfax" };
   }
@@ -3012,6 +3032,7 @@ function ensureB2cPricingSeed(data = readData()) {
 
 function normalizeCourierId(value) {
   const raw = String(value || "");
+  if (raw.startsWith("manual-courier-")) return raw;
   if (raw.startsWith("shadowfax:")) return SHADOWFAX_FORWARD_COURIER_ID;
   const id = raw.split(":").pop();
   return id ? `teampafex:${id}` : raw;
@@ -3019,6 +3040,7 @@ function normalizeCourierId(value) {
 
 function providerCourierId(value) {
   const raw = String(value || "");
+  if (raw.startsWith("manual-courier-")) return raw;
   return raw.startsWith("shadowfax:") ? raw : raw.split(":").pop();
 }
 
@@ -3592,6 +3614,47 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
 }
 
 function calculateManualCourierRate(courier, order) {
+  const pricingData = ensureB2cPricingSeed(readData());
+  const seller = allSellers(pricingData).find((item) => item.id === order.userId);
+  const sellerPlan = String(seller?.plan || "basic").toLowerCase();
+  const courierPricingRows = (pricingData.b2cPricing || []).filter((item) => normalizeCourierId(item.courier?.id) === courier.id);
+  const slabPricing = courierPricingRows.find((item) => String(item.plan || "basic").toLowerCase() === sellerPlan)
+    || courierPricingRows.find((item) => String(item.plan || "basic").toLowerCase() === "basic")
+    || courierPricingRows[0];
+  if (slabPricing) {
+    const pickup = (pricingData.pickupAddresses || []).find((item) => item.id === order.pickupAddressId);
+    const origin = order.origin || pickup?.pincode || "";
+    const destination = order.destination || order.deliveryAddress?.pincode || "";
+    const zoneCode = b2cZoneCodeForRoute(origin, destination);
+    const zoneRate = (slabPricing.zoneRates || []).find((item) => item.zone?.code === zoneCode)
+      || (slabPricing.zoneRates || []).find((item) => item.zone?.code === "D")
+      || (slabPricing.zoneRates || [])[0];
+    const rawWeight = toNumber(order.chargeableWeight || order.weight);
+    const weightKg = rawWeight > 100 ? rawWeight / 1000 : rawWeight;
+    const weightGrams = Math.ceil(weightKg * 1000);
+    const slabIndex = slabIndexForWeight(slabPricing.weightSlabs, weightGrams);
+    const slab = zoneRate?.slabRates?.[slabIndex] || zoneRate?.slabRates?.[zoneRate.slabRates.length - 1];
+    if (slab) {
+      const baseCharge = round(toNumber(slab.forward));
+      const codCharge = String(order.paymentType).toLowerCase() === "cod"
+        ? round(Math.max(toNumber(slab.codCharges), toNumber(order.orderAmount) * toNumber(slab.codPercent) / 100))
+        : 0;
+      const otherCharges = round(toNumber(slabPricing.otherCharges));
+      return {
+        source: "b2c_pricing_slabs",
+        plan: slabPricing.plan,
+        zoneCode: zoneRate?.zone?.code || zoneCode,
+        slabIndex,
+        weightKg: round(weightKg, 3),
+        baseCharge,
+        additionalCharge: 0,
+        codCharge,
+        gst: otherCharges,
+        rtoRate: round(toNumber(slab.rto)),
+        total: round(baseCharge + codCharge + otherCharges),
+      };
+    }
+  }
   const pricing = courier.pricing || {};
   const rawWeight = toNumber(order.chargeableWeight || order.weight);
   const weightKg = rawWeight > 100 ? rawWeight / 1000 : rawWeight;
@@ -3611,6 +3674,7 @@ function calculateManualCourierRate(courier, order) {
   const subtotal = round(baseCharge + additionalCharge + codCharge);
   const gst = round(subtotal * toNumber(pricing.gstPercent) / 100);
   return {
+    source: "manual_courier_default",
     weightKg: round(weightKg, 3),
     baseCharge,
     additionalCharge,
@@ -5046,10 +5110,14 @@ app.get("/api/admin/couriers", async (req, res) => {
       stats: { ...response.stats, total: couriers.length, enabled: couriers.length, delivery: couriers.length },
     });
   } catch {
+    const manualCouriers = ensureManualCourierStore(readData()).manualCouriers
+      .filter((courier) => courier.isActive && courier.serviceTypes.includes("b2c"))
+      .map((courier) => ({ id: courier.id, name: courier.name, serviceProvider: "manual", serviceProviderDisplayName: "Manual Courier", courierType: "delivery", businessType: courier.serviceTypes, isEnabled: true, logo: null, createdAt: courier.createdAt, updatedAt: courier.updatedAt }));
     const couriers = [
       { id: "teampafex:80", name: "DLVY Standard", serviceProvider: "teampafex", serviceProviderDisplayName: "Teampafex", courierType: "delivery", businessType: ["b2c"], isEnabled: true, logo: null, createdAt: "", updatedAt: "" },
       { id: "teampafex:152", name: "Delhivery B2B", serviceProvider: "teampafex", serviceProviderDisplayName: "Teampafex", courierType: "delivery", businessType: ["b2b"], isEnabled: true, logo: null, createdAt: "", updatedAt: "" },
       { id: SHADOWFAX_FORWARD_COURIER_ID, name: "Shadowfax", serviceProvider: "shadowfax", serviceProviderDisplayName: "Shadowfax", courierType: "delivery", businessType: ["b2c"], isEnabled: true, logo: null, createdAt: "", updatedAt: "" },
+      ...manualCouriers,
     ];
     res.json({
       couriers,

@@ -82,6 +82,7 @@ export default function PricingTab() {
   const spDisplayNameMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const sp of providers) map[sp.serviceProvider] = sp.displayName;
+    map.manual = "Manual Courier";
     return map;
   }, [providers]);
 
@@ -259,7 +260,10 @@ export default function PricingTab() {
                     filterOption={(input, option) =>
                       (option?.label ?? "").toLowerCase().includes(input.toLowerCase())
                     }
-                    options={providers.map((sp) => ({ label: sp.displayName, value: sp.serviceProvider }))}
+                    options={[
+                      ...providers.map((sp) => ({ label: sp.displayName, value: sp.serviceProvider })),
+                      ...(couriers.some((courier) => courier.serviceProvider === "manual") ? [{ label: "Manual Courier", value: "manual" }] : []),
+                    ]}
                   />
                 ),
               },

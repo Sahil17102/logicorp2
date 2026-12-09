@@ -68,6 +68,10 @@ export interface ManualShipment {
   freight: number;
   walletDebit: number;
   rateBreakdown?: {
+    source?: "b2c_pricing_slabs" | "manual_courier_default";
+    plan?: string;
+    zoneCode?: string;
+    slabIndex?: number;
     weightKg: number;
     baseCharge: number;
     additionalCharge: number;
