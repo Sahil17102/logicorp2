@@ -13,11 +13,24 @@ export interface ManualCourier {
   paymentModes: ("prepaid" | "cod")[];
   allIndia: boolean;
   pincodes: string[];
+  pricing: ManualCourierPricing;
   pincodeCount: number;
   shipmentCount: number;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ManualCourierPricing {
+  baseWeightKg: number;
+  baseRate: number;
+  additionalWeightKg: number;
+  additionalRate: number;
+  codFeeType: "fixed" | "percentage";
+  codFee: number;
+  minimumCodFee: number;
+  gstPercent: number;
+  rtoRate: number;
 }
 
 export interface ManualCourierPayload {
@@ -29,6 +42,7 @@ export interface ManualCourierPayload {
   paymentModes: string[];
   allIndia: boolean;
   pincodes: string[];
+  pricing: ManualCourierPricing;
   isActive?: boolean;
 }
 
@@ -53,6 +67,15 @@ export interface ManualShipment {
   orderAmount: number;
   freight: number;
   walletDebit: number;
+  rateBreakdown?: {
+    weightKg: number;
+    baseCharge: number;
+    additionalCharge: number;
+    codCharge: number;
+    gst: number;
+    rtoRate: number;
+    total: number;
+  } | null;
   fulfilmentMode: ManualShipmentMode;
   status: string;
   bookedAt: string;

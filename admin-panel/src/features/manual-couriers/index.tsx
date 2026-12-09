@@ -24,6 +24,7 @@ export default function ManualCouriersPage() {
     { title: "Services", dataIndex: "serviceTypes", render: (items: string[]) => <div className="flex gap-1">{items.map((item) => <Tag key={item} color={item === "b2b" ? "magenta" : "blue"}>{item.toUpperCase()}</Tag>)}</div> },
     { title: "Payments", dataIndex: "paymentModes", render: (items: string[]) => <div className="flex gap-1">{items.map((item) => <Tag key={item} color={item === "cod" ? "green" : undefined}>{item === "cod" ? "COD" : "Prepaid"}</Tag>)}</div> },
     { title: "Weight", key: "weight", render: (_, row) => <span>{row.minWeightKg}–{row.maxWeightKg} kg</span> },
+    { title: "Rate", key: "rate", render: (_, row) => <div><span className="font-semibold">₹{row.pricing?.baseRate ?? 0}</span><div className="text-xs text-muted">up to {row.pricing?.baseWeightKg ?? row.minWeightKg} kg</div></div> },
     { title: "Pincodes", key: "pincodes", render: (_, row) => <div><span className="font-semibold">{row.pincodeCount.toLocaleString("en-IN")}</span>{row.allIndia && <div className="text-xs text-emerald-600">All India</div>}</div> },
     { title: "Shipments", dataIndex: "shipmentCount", align: "right" },
     { title: "Status", key: "status", render: (_, row) => <Switch size="small" checked={row.isActive} loading={toggle.isPending} onChange={() => toggle.mutate(row.id)} /> },

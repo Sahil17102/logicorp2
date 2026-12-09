@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Spin, Switch, Tag } from "antd";
+import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Spin, Switch, Tag } from "antd";
 import { MapPin, Search } from "lucide-react";
 import { useDebounce } from "@/hooks/useDebounce";
 import { useLocations } from "@/features/serviceability/queries";
@@ -28,10 +28,12 @@ export default function CourierModal({ open, courier, onClose }: Props) {
       paymentModes: courier.paymentModes,
       allIndia: courier.allIndia,
       pincodes: courier.pincodes,
+      pricing: courier.pricing,
       isActive: courier.isActive,
     } : {
       name: "", internalCode: "", minWeightKg: 0.5, maxWeightKg: 30,
       serviceTypes: ["b2c"], paymentModes: ["prepaid", "cod"], allIndia: true, pincodes: [], isActive: true,
+      pricing: { baseWeightKg: 0.5, baseRate: 60, additionalWeightKg: 0.5, additionalRate: 25, codFeeType: "fixed", codFee: 35, minimumCodFee: 35, gstPercent: 18, rtoRate: 60 },
     });
     setSearch("");
   }, [open, courier, form]);
@@ -82,6 +84,23 @@ export default function CourierModal({ open, courier, onClose }: Props) {
           <Form.Item name="paymentModes" label="Payment support" rules={[{ required: true }]}>
             <Checkbox.Group options={[{ label: "Prepaid", value: "prepaid" }, { label: "COD", value: "cod" }]} />
           </Form.Item>
+        </div>
+
+        <div className="border border-border-light rounded-xl p-4 mb-4">
+          <h3 className="font-semibold text-foreground mb-1">Domestic shipping price</h3>
+          <p className="text-xs text-muted mb-4">This rate is applied automatically when an order is assigned to this manual courier.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-3">
+            <Form.Item name={["pricing", "baseWeightKg"]} label="Base weight (kg)" rules={[{ required: true }]}><InputNumber min={0.01} step={0.5} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "baseRate"]} label="Base rate (₹)" rules={[{ required: true }]}><InputNumber min={0} precision={2} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "additionalWeightKg"]} label="Additional slab (kg)" rules={[{ required: true }]}><InputNumber min={0.01} step={0.5} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "additionalRate"]} label="Per slab charge (₹)" rules={[{ required: true }]}><InputNumber min={0} precision={2} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "codFeeType"]} label="COD charge type" rules={[{ required: true }]}><Select options={[{ label: "Fixed amount", value: "fixed" }, { label: "Order percentage", value: "percentage" }]} /></Form.Item>
+            <Form.Item noStyle shouldUpdate={(before, after) => before.pricing?.codFeeType !== after.pricing?.codFeeType}>{({ getFieldValue }) => <Form.Item name={["pricing", "codFee"]} label={getFieldValue(["pricing", "codFeeType"]) === "percentage" ? "COD charge (%)" : "COD charge (₹)"} rules={[{ required: true }]}><InputNumber min={0} precision={2} className="w-full" /></Form.Item>}</Form.Item>
+            <Form.Item name={["pricing", "minimumCodFee"]} label="Minimum COD fee (₹)" rules={[{ required: true }]}><InputNumber min={0} precision={2} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "gstPercent"]} label="GST (%)" rules={[{ required: true }]}><InputNumber min={0} max={100} precision={2} className="w-full" /></Form.Item>
+            <Form.Item name={["pricing", "rtoRate"]} label="RTO charge (₹)" rules={[{ required: true }]}><InputNumber min={0} precision={2} className="w-full" /></Form.Item>
+          </div>
+          <div className="text-xs text-muted bg-primary-bg rounded-lg px-3 py-2">Formula: base rate + extra weight slabs + COD charge + GST. RTO charge is stored separately for return processing.</div>
         </div>
 
         <div className="border border-border-light rounded-xl p-4 bg-background-subtle">

@@ -3548,6 +3548,18 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
   const allIndia = Boolean(payload.allIndia ?? existing?.allIndia ?? false);
   const pincodes = allIndia ? [] : [...new Set((payload.pincodes ?? existing?.pincodes ?? [])
     .map(cleanPincode).filter((item) => /^\d{6}$/.test(item)))];
+  const incomingPricing = payload.pricing || existing?.pricing || {};
+  const pricing = {
+    baseWeightKg: toNumber(incomingPricing.baseWeightKg, minWeightKg),
+    baseRate: toNumber(incomingPricing.baseRate, 0),
+    additionalWeightKg: toNumber(incomingPricing.additionalWeightKg, 0.5),
+    additionalRate: toNumber(incomingPricing.additionalRate, 0),
+    codFeeType: incomingPricing.codFeeType === "percentage" ? "percentage" : "fixed",
+    codFee: toNumber(incomingPricing.codFee, 0),
+    minimumCodFee: toNumber(incomingPricing.minimumCodFee, 0),
+    gstPercent: toNumber(incomingPricing.gstPercent, 18),
+    rtoRate: toNumber(incomingPricing.rtoRate, 0),
+  };
   if (!name) throw Object.assign(new Error("Courier name is required."), { status: 400 });
   if (!internalCode) throw Object.assign(new Error("Internal code is required."), { status: 400 });
   if (minWeightKg <= 0 || maxWeightKg < minWeightKg) {
@@ -3556,6 +3568,10 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
   if (!serviceTypes.length) throw Object.assign(new Error("Select at least one shipment type."), { status: 400 });
   if (!paymentModes.length) throw Object.assign(new Error("Select at least one payment mode."), { status: 400 });
   if (!allIndia && !pincodes.length) throw Object.assign(new Error("Select at least one Indian pincode or enable all-India coverage."), { status: 400 });
+  if (pricing.baseWeightKg <= 0 || pricing.additionalWeightKg <= 0) throw Object.assign(new Error("Pricing weight slabs must be greater than zero."), { status: 400 });
+  if ([pricing.baseRate, pricing.additionalRate, pricing.codFee, pricing.minimumCodFee, pricing.gstPercent, pricing.rtoRate].some((value) => value < 0)) {
+    throw Object.assign(new Error("Pricing values cannot be negative."), { status: 400 });
+  }
   const now = nowIso();
   return {
     id: existing?.id || `manual-courier-${crypto.randomUUID()}`,
@@ -3568,9 +3584,40 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
     paymentModes,
     allIndia,
     pincodes,
+    pricing,
     isActive: Boolean(payload.isActive ?? existing?.isActive ?? true),
     createdAt: existing?.createdAt || now,
     updatedAt: now,
+  };
+}
+
+function calculateManualCourierRate(courier, order) {
+  const pricing = courier.pricing || {};
+  const rawWeight = toNumber(order.chargeableWeight || order.weight);
+  const weightKg = rawWeight > 100 ? rawWeight / 1000 : rawWeight;
+  const baseWeightKg = Math.max(0.01, toNumber(pricing.baseWeightKg, courier.minWeightKg || 0.5));
+  const additionalWeightKg = Math.max(0.01, toNumber(pricing.additionalWeightKg, 0.5));
+  const extraSlabs = Math.ceil(Math.max(0, weightKg - baseWeightKg) / additionalWeightKg);
+  const baseCharge = round(toNumber(pricing.baseRate));
+  const additionalCharge = round(extraSlabs * toNumber(pricing.additionalRate));
+  const codCharge = String(order.paymentType).toLowerCase() === "cod"
+    ? round(Math.max(
+      toNumber(pricing.minimumCodFee),
+      pricing.codFeeType === "percentage"
+        ? toNumber(order.orderAmount) * toNumber(pricing.codFee) / 100
+        : toNumber(pricing.codFee),
+    ))
+    : 0;
+  const subtotal = round(baseCharge + additionalCharge + codCharge);
+  const gst = round(subtotal * toNumber(pricing.gstPercent) / 100);
+  return {
+    weightKg: round(weightKg, 3),
+    baseCharge,
+    additionalCharge,
+    codCharge,
+    gst,
+    rtoRate: round(toNumber(pricing.rtoRate)),
+    total: round(subtotal + gst),
   };
 }
 
@@ -3630,8 +3677,9 @@ function manualShipmentRow(order, data) {
     paymentType: order.paymentType || "prepaid",
     orderType: String(order.orderType || "B2C").toLowerCase(),
     orderAmount: toNumber(order.orderAmount),
-    freight: toNumber(order.rate?.totalCharge ?? order.rate?.freightCharge),
-    walletDebit: toNumber(order.rate?.totalCharge ?? order.rate?.freightCharge),
+    freight: toNumber(shipment.freight ?? order.rate?.totalCharge ?? order.rate?.freightCharge),
+    walletDebit: toNumber(shipment.walletDebit ?? shipment.freight ?? order.rate?.totalCharge ?? order.rate?.freightCharge),
+    rateBreakdown: shipment.rateBreakdown || null,
     fulfilmentMode: shipment.fulfilmentMode || "unassigned",
     status: order.status || "created",
     bookedAt: shipment.bookedAt || order.createdAt,
@@ -4562,13 +4610,23 @@ app.post("/api/admin/manual-shipments/:id/assign", (req, res, next) => {
     if (!courier.paymentModes.includes(payment)) return res.status(400).json({ error: `Courier does not support ${payment.toUpperCase()} payments.` });
     if (weightKg && (weightKg < courier.minWeightKg || weightKg > courier.maxWeightKg)) return res.status(400).json({ error: `Shipment weight ${weightKg} kg is outside this courier's limits.` });
     const localAwb = String(req.body?.localAwb || "").trim() || `LC${Date.now().toString().slice(-10)}${Math.floor(Math.random() * 90 + 10)}`;
+    const rateBreakdown = calculateManualCourierRate(courier, order);
     const shipment = upsertManualShipment(data, order, {
       courierId: courier.id,
       localAwb,
       fulfilmentMode: "manual",
       bookedAt: nowIso(),
+      rateBreakdown,
+      freight: rateBreakdown.total,
+      walletDebit: rateBreakdown.total,
     });
-    const updatedOrder = { ...order, awb: order.awb || localAwb, status: order.status === "created" ? "booked" : order.status, updatedAt: nowIso() };
+    const updatedOrder = {
+      ...order,
+      awb: order.awb || localAwb,
+      status: order.status === "created" ? "booked" : order.status,
+      rate: { ...(order.rate || {}), freightCharge: rateBreakdown.baseCharge + rateBreakdown.additionalCharge, codCharges: rateBreakdown.codCharge, otherCharges: rateBreakdown.gst, totalCharge: rateBreakdown.total },
+      updatedAt: nowIso(),
+    };
     data.orders = data.orders.map((item) => item.id === order.id ? updatedOrder : item);
     writeData(data);
     return res.json({ message: "Shipment assigned to manual courier", shipment: manualShipmentRow(updatedOrder, data) });

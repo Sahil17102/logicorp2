@@ -47,6 +47,14 @@ export default function ShipmentDrawer({ shipmentId, onClose }: Props) {
           <div className="border border-border-light rounded-xl p-4"><Statistic title="Wallet debit" value={shipment.walletDebit} prefix="₹" precision={2} /></div>
           <div className="border border-border-light rounded-xl p-4"><Statistic title="Tracking events" value={data.tracking.length} /></div>
         </div>
+        {shipment.rateBreakdown && <div className="border border-border-light rounded-xl px-4 py-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <span>Weight: <strong>{shipment.rateBreakdown.weightKg} kg</strong></span>
+          <span>Base: <strong>₹{shipment.rateBreakdown.baseCharge}</strong></span>
+          <span>Extra weight: <strong>₹{shipment.rateBreakdown.additionalCharge}</strong></span>
+          <span>COD: <strong>₹{shipment.rateBreakdown.codCharge}</strong></span>
+          <span>GST: <strong>₹{shipment.rateBreakdown.gst}</strong></span>
+          <span>Total: <strong>₹{shipment.rateBreakdown.total}</strong></span>
+        </div>}
 
         <div className="border border-border-light rounded-xl p-4">
           <div className="font-semibold text-base mb-1">Choose fulfilment workflow</div>
