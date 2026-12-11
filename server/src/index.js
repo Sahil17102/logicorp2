@@ -3015,6 +3015,50 @@ function defaultB2cPricingRows() {
   ];
 }
 
+function ensureManualCourierPricingRows(data, courier) {
+  if (!courier || !courier.id) return false;
+  const plans = (data.plans || DEFAULT_PLANS).filter((item) => item.isActive !== false);
+  const pricingRows = data.b2cPricing || [];
+  const manualRows = pricingRows.filter((item) => item.courier?.serviceProvider === "manual");
+  const fallback = makeSeedB2cPricing(courier.id, courier.name, "surface", [
+    [60, 60, 35, 2],
+    [65, 65, 35, 2],
+    [75, 75, 35, 2],
+    [90, 90, 35, 2],
+    [110, 110, 35, 2],
+  ]);
+  let changed = false;
+
+  for (const plan of plans) {
+    const exists = pricingRows.some((item) => (
+      normalizeCourierId(item.courier?.id) === courier.id
+      && String(item.plan || "basic").toLowerCase() === String(plan.slug).toLowerCase()
+    ));
+    if (exists) continue;
+
+    const template = manualRows.find((item) => String(item.plan || "basic").toLowerCase() === String(plan.slug).toLowerCase())
+      || manualRows.find((item) => String(item.plan || "basic").toLowerCase() === "basic")
+      || fallback;
+    const now = nowIso();
+    data.b2cPricing.push({
+      ...template,
+      id: `auto-b2c-pricing-${courier.id}-${plan.slug}`,
+      courier: { id: courier.id, name: courier.name, serviceProvider: "manual" },
+      plan: plan.slug,
+      weightSlabs: (template.weightSlabs || DEFAULT_B2C_WEIGHT_SLABS).map((slab) => ({ ...slab })),
+      zoneRates: (template.zoneRates || []).map((zoneRate) => ({
+        ...zoneRate,
+        zone: { ...zoneRate.zone },
+        slabRates: (zoneRate.slabRates || []).map((rate) => ({ ...rate })),
+      })),
+      createdAt: now,
+      updatedAt: now,
+    });
+    changed = true;
+  }
+  return changed;
+}
+
 function ensureB2cPricingSeed(data = readData()) {
   let changed = false;
   const plans = ensurePlansSeed(data).plans || DEFAULT_PLANS;
@@ -3068,6 +3112,9 @@ function ensureB2cPricingSeed(data = readData()) {
     }
     data.b2cPlanPricingSeedVersion = 1;
     changed = true;
+  }
+  for (const courier of data.manualCouriers || []) {
+    if (ensureManualCourierPricingRows(data, courier)) changed = true;
   }
   return changed ? writeData(data) : data;
 }
@@ -4721,12 +4768,13 @@ app.get("/api/admin/manual-couriers", (req, res) => {
 
 app.post("/api/admin/manual-couriers", (req, res, next) => {
   try {
-    const data = ensureManualCourierStore(readData());
+    const data = ensureB2cPricingSeed(ensureManualCourierStore(readData()));
     const courier = cleanManualCourierPayload(req.body || {});
     if (data.manualCouriers.some((item) => item.internalCode === courier.internalCode)) {
       return res.status(409).json({ error: "A manual courier with this internal code already exists." });
     }
     data.manualCouriers = [courier, ...data.manualCouriers];
+    ensureManualCourierPricingRows(data, courier);
     writeData(data);
     return res.status(201).json({ message: "Manual courier created", courier });
   } catch (err) {
@@ -4736,7 +4784,7 @@ app.post("/api/admin/manual-couriers", (req, res, next) => {
 
 app.patch("/api/admin/manual-couriers/:id", (req, res, next) => {
   try {
-    const data = ensureManualCourierStore(readData());
+    const data = ensureB2cPricingSeed(ensureManualCourierStore(readData()));
     const current = data.manualCouriers.find((item) => item.id === req.params.id);
     if (!current) return res.status(404).json({ error: "Manual courier not found" });
     const courier = cleanManualCourierPayload(req.body || {}, current);
@@ -4744,6 +4792,12 @@ app.patch("/api/admin/manual-couriers/:id", (req, res, next) => {
       return res.status(409).json({ error: "A manual courier with this internal code already exists." });
     }
     data.manualCouriers = data.manualCouriers.map((item) => item.id === current.id ? courier : item);
+    ensureManualCourierPricingRows(data, courier);
+    data.b2cPricing = (data.b2cPricing || []).map((pricing) => (
+      normalizeCourierId(pricing.courier?.id) === courier.id
+        ? { ...pricing, courier: { ...pricing.courier, name: courier.name, serviceProvider: "manual" }, updatedAt: nowIso() }
+        : pricing
+    ));
     writeData(data);
     return res.json({ message: "Manual courier updated", courier });
   } catch (err) {
@@ -4768,6 +4822,7 @@ app.delete("/api/admin/manual-couriers/:id", (req, res) => {
     return res.status(409).json({ error: "This courier has shipments. Deactivate it instead of deleting it." });
   }
   data.manualCouriers = data.manualCouriers.filter((item) => item.id !== req.params.id);
+  data.b2cPricing = (data.b2cPricing || []).filter((item) => normalizeCourierId(item.courier?.id) !== req.params.id);
   writeData(data);
   return res.status(204).end();
 });
