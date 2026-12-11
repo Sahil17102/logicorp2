@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Tag, Tooltip, Input } from "antd";
-import { Search, MapPin } from "lucide-react";
+import { Search, MapPin, Info } from "lucide-react";
 import ResponsiveTable, {
   type ResponsiveColumnsType,
 } from "@/components/common/ResponsiveTable";
@@ -34,15 +34,23 @@ export function UserOrdersTab({ userId }: UserOrdersTabProps) {
 
   const columns: ResponsiveColumnsType<OrderListItem> = [
     {
-      title: "Order",
-      key: "order",
-      width: 160,
+      title: "AWB Number",
+      key: "awb",
+      width: 190,
       mobileTitle: true,
       render: (_, record) => (
         <div>
-          <span className="text-sm font-medium text-foreground">
-            {record.orderId}
-          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <code className="text-xs px-1.5 py-0.5 rounded bg-surface-muted font-mono truncate max-w-[125px]">
+              {record.awb || "Awaiting AWB"}
+            </code>
+            {record.awb && <span onClick={(event) => event.stopPropagation()}><CopyButton text={record.awb} title="Copy AWB" /></span>}
+            <Tooltip title={`Order Number: ${record.orderId}`}>
+              <span onClick={(event) => event.stopPropagation()}>
+                <Info size={14} className="text-muted shrink-0 cursor-help" aria-label={`Order Number: ${record.orderId}`} />
+              </span>
+            </Tooltip>
+          </div>
           <div className="flex items-center gap-1.5 mt-0.5">
             <Tag
               bordered={false}
@@ -106,22 +114,6 @@ export function UserOrdersTab({ userId }: UserOrdersTabProps) {
       },
     },
     {
-      title: "AWB",
-      key: "awb",
-      width: 140,
-      render: (_, record) =>
-        record.awb ? (
-          <div className="flex items-center gap-1.5">
-            <code className="text-xs px-1.5 py-0.5 rounded bg-surface-muted font-mono truncate max-w-[100px]">
-              {record.awb}
-            </code>
-            <CopyButton text={record.awb} title="Copy AWB" />
-          </div>
-        ) : (
-          <span className="text-sm text-muted/40">—</span>
-        ),
-    },
-    {
       title: "Charge",
       key: "charge",
       width: 100,
@@ -149,7 +141,7 @@ export function UserOrdersTab({ userId }: UserOrdersTabProps) {
       {/* Search */}
       <Input
         prefix={<Search size={14} className="text-muted" />}
-        placeholder="Search by Order ID, AWB, city..."
+        placeholder="Search by AWB, order number, city..."
         value={search}
         onChange={(e) => {
           setSearch(e.target.value);

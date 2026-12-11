@@ -22,6 +22,7 @@ import {
   Receipt,
   Download,
   Loader2,
+  Info,
 } from "lucide-react";
 import { useOrders, useManifestOrders, useCancelOrder, useBulkManifest, useOrderCourierOptions } from "@/queries/useOrders";
 import { usePickupAddresses } from "@/pages/settings/pickup-addresses/queries";
@@ -383,7 +384,7 @@ export function OrdersPage({ type }: OrdersPageProps) {
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-tertiary" />
           <input
             type="text"
-            placeholder="Order ID, AWB, customer..."
+            placeholder="AWB, order number, customer..."
             value={filters.draft.search}
             onChange={(e) => filters.setFilter("search", e.target.value)}
             className="w-full h-[34px] pl-8 pr-2.5 rounded-lg border border-border-light bg-background text-xs text-foreground placeholder:text-tertiary focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40"
@@ -501,9 +502,9 @@ export function OrdersPage({ type }: OrdersPageProps) {
 
   const columns: ResponsiveColumnsType<Order> = [
     {
-      title: "Order",
-      key: "order",
-      width: 180,
+      title: "AWB Number",
+      key: "awb",
+      width: 210,
       mobileTitle: true,
       sorter: true,
       sortDirections: ["descend", "ascend"] as const,
@@ -511,9 +512,15 @@ export function OrdersPage({ type }: OrdersPageProps) {
         const date = new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
         return (
           <div className="min-w-0">
-            <Link to={`/orders/${r.id}`} className="text-sm font-medium text-primary hover:text-primary/80 block truncate no-underline">
-              {r.orderId}
-            </Link>
+            <div className="flex items-center gap-1.5 min-w-0" onClick={(event) => event.stopPropagation()}>
+              <Link to={`/orders/${r.id}`} className="text-sm font-mono font-semibold text-primary hover:text-primary/80 truncate no-underline">
+                {r.awb || "Awaiting AWB"}
+              </Link>
+              {r.awb && <CopyButton text={r.awb} title="Copy AWB" />}
+              <Tooltip title={`Order Number: ${r.orderId}`}>
+                <Info size={14} className="text-muted shrink-0 cursor-help" aria-label={`Order Number: ${r.orderId}`} />
+              </Tooltip>
+            </div>
             <span className="text-xs text-muted block mt-0.5">{date}</span>
           </div>
         );
@@ -570,22 +577,6 @@ export function OrdersPage({ type }: OrdersPageProps) {
           </Tooltip>
         );
       },
-    },
-    {
-      title: "AWB",
-      key: "awb",
-      width: 160,
-      render: (_, r) =>
-        r.awb ? (
-          // `min-w-0` is what actually lets the AWB truncate — without it the
-          // flex item keeps its full intrinsic width and overlaps Amount.
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="text-xs font-mono text-foreground truncate">{r.awb}</span>
-            <CopyButton text={r.awb} title="Copy AWB" />
-          </div>
-        ) : (
-          <span className="text-xs text-muted">—</span>
-        ),
     },
     {
       title: "Amount",

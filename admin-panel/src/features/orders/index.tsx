@@ -13,6 +13,7 @@ import {
   IndianRupee,
   Download,
   History,
+  Info,
 } from "lucide-react";
 import ServiceProviderBadge from "@/components/common/ServiceProviderBadge";
 import PageHeader from "@/components/common/PageHeader";
@@ -103,17 +104,25 @@ export default function OrdersPage() {
 
   const columns: ResponsiveColumnsType<OrderListItem> = [
     {
-      title: "Order",
-      key: "order",
-      width: 200,
+      title: "AWB Number",
+      key: "awb",
+      width: 220,
       render: (_, record) => {
         const user = record.user;
         const displayName = user?.businessName || user?.name || user?.email || user?.phone || "—";
         return (
           <div className="min-w-0">
-            <span className="text-sm font-semibold text-foreground block truncate">
-              {record.orderId}
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm font-mono font-semibold text-foreground truncate">
+                {record.awb || "Awaiting AWB"}
+              </span>
+              {record.awb && <span onClick={(event) => event.stopPropagation()}><CopyButton text={record.awb} title="Copy AWB" /></span>}
+              <Tooltip title={`Order Number: ${record.orderId}`}>
+                <span onClick={(event) => event.stopPropagation()}>
+                  <Info size={14} className="text-muted shrink-0 cursor-help" aria-label={`Order Number: ${record.orderId}`} />
+                </span>
+              </Tooltip>
+            </div>
             <span className="text-xs text-muted truncate block mt-0.5">
               {displayName}
             </span>
@@ -182,21 +191,6 @@ export default function OrdersPage() {
       ),
     },
     {
-      title: "AWB",
-      dataIndex: "awb",
-      key: "awb",
-      width: 160,
-      render: (awb: string) =>
-        awb ? (
-          <div className="flex items-center gap-1">
-            <span className="text-xs font-mono text-foreground">{awb}</span>
-            <CopyButton text={awb} title="Copy AWB" />
-          </div>
-        ) : (
-          <span className="text-xs text-muted">—</span>
-        ),
-    },
-    {
       title: "Charge",
       key: "charge",
       width: 100,
@@ -254,7 +248,7 @@ export default function OrdersPage() {
                 render: (
                   <Input
                     prefix={<Search size={14} className="text-muted" />}
-                    placeholder="Order ID, AWB, name, city..."
+                    placeholder="AWB, order number, name, city..."
                     value={filters.draft.search}
                     onChange={(e) => filters.setFilter("search", e.target.value)}
                     allowClear
