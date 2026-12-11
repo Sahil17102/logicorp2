@@ -13,6 +13,7 @@ export interface ManualCourier {
   paymentModes: ("prepaid" | "cod")[];
   allIndia: boolean;
   pincodes: string[];
+  excludedPincodes: string[];
   pricing: ManualCourierPricing;
   pincodeCount: number;
   shipmentCount: number;
@@ -42,7 +43,7 @@ export interface ManualCourierPayload {
   paymentModes: string[];
   allIndia: boolean;
   pincodes: string[];
-  pricing: ManualCourierPricing;
+  excludedPincodes: string[];
   isActive?: boolean;
 }
 

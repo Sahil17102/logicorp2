@@ -3628,11 +3628,16 @@ function manualCourierUnavailableReason(courier, shipment = {}) {
   if (!courier.serviceTypes.includes(orderType)) return `Courier does not support ${orderType.toUpperCase()} shipments.`;
   if (!courier.paymentModes.includes(paymentType)) return `Courier does not support ${paymentType.toUpperCase()} payments.`;
   if (!/^\d{6}$/.test(pincode)) return "A valid Indian destination pincode is required.";
-  if (!courier.allIndia && !courier.pincodes.includes(pincode)) return `Courier does not cover destination pincode ${pincode}.`;
+  if (!manualCourierCoversPincode(courier, pincode)) return `Courier does not cover destination pincode ${pincode}.`;
   if (weightKg && (weightKg < courier.minWeightKg || weightKg > courier.maxWeightKg)) {
     return `Shipment weight ${round(weightKg, 3)} kg is outside this courier's limits.`;
   }
   return "";
+}
+
+function manualCourierCoversPincode(courier, pincode) {
+  if (courier.allIndia) return !(courier.excludedPincodes || []).includes(pincode);
+  return (courier.pincodes || []).includes(pincode);
 }
 
 function cleanManualCourierPayload(payload = {}, existing = null) {
@@ -3648,6 +3653,8 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
   const allIndia = Boolean(payload.allIndia ?? existing?.allIndia ?? false);
   const pincodes = allIndia ? [] : [...new Set((payload.pincodes ?? existing?.pincodes ?? [])
     .map(cleanPincode).filter((item) => /^\d{6}$/.test(item)))];
+  const excludedPincodes = allIndia ? [...new Set((payload.excludedPincodes ?? existing?.excludedPincodes ?? [])
+    .map(cleanPincode).filter((item) => /^\d{6}$/.test(item)))] : [];
   const incomingPricing = payload.pricing || existing?.pricing || {};
   const pricing = {
     baseWeightKg: toNumber(incomingPricing.baseWeightKg, minWeightKg),
@@ -3684,6 +3691,7 @@ function cleanManualCourierPayload(payload = {}, existing = null) {
     paymentModes,
     allIndia,
     pincodes,
+    excludedPincodes,
     pricing,
     isActive: Boolean(payload.isActive ?? existing?.isActive ?? true),
     createdAt: existing?.createdAt || now,
@@ -3733,39 +3741,15 @@ function calculateManualCourierRate(courier, order) {
       };
     }
   }
-  const pricing = courier.pricing || {};
-  const rawWeight = toNumber(order.chargeableWeight || order.weight);
-  const weightKg = rawWeight > 100 ? rawWeight / 1000 : rawWeight;
-  const baseWeightKg = Math.max(0.01, toNumber(pricing.baseWeightKg, courier.minWeightKg || 0.5));
-  const additionalWeightKg = Math.max(0.01, toNumber(pricing.additionalWeightKg, 0.5));
-  const extraSlabs = Math.ceil(Math.max(0, weightKg - baseWeightKg) / additionalWeightKg);
-  const baseCharge = round(toNumber(pricing.baseRate));
-  const additionalCharge = round(extraSlabs * toNumber(pricing.additionalRate));
-  const codCharge = String(order.paymentType).toLowerCase() === "cod"
-    ? round(Math.max(
-      toNumber(pricing.minimumCodFee),
-      pricing.codFeeType === "percentage"
-        ? toNumber(order.orderAmount) * toNumber(pricing.codFee) / 100
-        : toNumber(pricing.codFee),
-    ))
-    : 0;
-  const subtotal = round(baseCharge + additionalCharge + codCharge);
-  const gst = round(subtotal * toNumber(pricing.gstPercent) / 100);
-  return {
-    source: "manual_courier_default",
-    weightKg: round(weightKg, 3),
-    baseCharge,
-    additionalCharge,
-    codCharge,
-    gst,
-    rtoRate: round(toNumber(pricing.rtoRate)),
-    total: round(subtotal + gst),
-  };
+  throw Object.assign(
+    new Error(`Configure ${courier.name} pricing in Configuration > B2C Pricing before booking.`),
+    { status: 400 },
+  );
 }
 
 function manualCourierCoverageCount(courier, data) {
   return courier.allIndia
-    ? (data.serviceabilityLocations || []).filter((item) => item.isActive !== false).length
+    ? (data.serviceabilityLocations || []).filter((item) => item.isActive !== false && !(courier.excludedPincodes || []).includes(item.pincode)).length
     : courier.pincodes.length;
 }
 
@@ -3789,7 +3773,7 @@ function manualCourierResponse(query = {}) {
       total: data.manualCouriers.length,
       active: data.manualCouriers.filter((item) => item.isActive).length,
       pincodeCoverage: new Set(data.manualCouriers.flatMap((item) => item.allIndia
-        ? (data.serviceabilityLocations || []).filter((location) => location.isActive !== false).map((location) => location.pincode)
+        ? (data.serviceabilityLocations || []).filter((location) => location.isActive !== false && !(item.excludedPincodes || []).includes(location.pincode)).map((location) => location.pincode)
         : item.pincodes)).size,
       shipments: shipments.length,
     },
@@ -4809,7 +4793,7 @@ app.post("/api/admin/manual-shipments/:id/assign", (req, res, next) => {
     const courier = data.manualCouriers.find((item) => item.id === req.body?.courierId && item.isActive);
     if (!courier) return res.status(400).json({ error: "Select an active manual courier." });
     const pincode = cleanPincode(order.deliveryAddress?.pincode);
-    if (!courier.allIndia && !courier.pincodes.includes(pincode)) return res.status(400).json({ error: `Courier does not cover destination pincode ${pincode || "(missing)"}.` });
+    if (!manualCourierCoversPincode(courier, pincode)) return res.status(400).json({ error: `Courier does not cover destination pincode ${pincode || "(missing)"}.` });
     const orderType = String(order.orderType || "B2C").toLowerCase();
     const payment = String(order.paymentType || "prepaid").toLowerCase();
     const weightKg = toNumber(order.chargeableWeight || order.weight) > 100
