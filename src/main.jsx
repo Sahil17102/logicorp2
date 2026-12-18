@@ -168,6 +168,7 @@ const plans = [
 ];
 
 const CLIENT_PANEL_URL = 'https://app.logicorp.in/home';
+const TRACK_SHIPMENT_URL = 'https://app.logicorp.in/track';
 
 function Logo({ compact = false }) {
   return (
@@ -262,6 +263,7 @@ function Header({ theme, activeSection, onThemeToggle }) {
           <Logo />
         </a>
         <div className="nav-links">
+          <a href={TRACK_SHIPMENT_URL}>Track shipment</a>
           {navItems.map(([id, label]) => (
             <a className={activeSection === id ? 'active' : ''} href={`#${id}`} key={id}>
               {label}
@@ -290,6 +292,7 @@ function Header({ theme, activeSection, onThemeToggle }) {
       </nav>
       {open && (
         <div className="mobile-menu">
+          <a href={TRACK_SHIPMENT_URL}>Track shipment</a>
           {navItems.map(([id, label]) => (
             <a className={activeSection === id ? 'active' : ''} href={`#${id}`} key={id}>
               {label}
@@ -719,6 +722,7 @@ function Footer() {
           </div>
           <div>
             <h4>Product</h4>
+            <a href={TRACK_SHIPMENT_URL}>Track shipment</a>
             <a href="#">Rate calculator</a>
             <a href="#">Order sync</a>
             <a href="#">Returns</a>

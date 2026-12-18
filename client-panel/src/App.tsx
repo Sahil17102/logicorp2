@@ -33,6 +33,7 @@ import { NotificationsPage } from "./pages/NotificationsPage";
 import NotificationPreferencesPage from "./pages/settings/notifications";
 import { SupportListPage } from "./pages/support/SupportListPage";
 import { SupportDetailPage } from "./pages/support/SupportDetailPage";
+import { TrackShipmentPage } from "./pages/landing/TrackShipmentPage";
 function App() {
   return (
     <Routes>
@@ -40,6 +41,7 @@ function App() {
       <Route path="/" element={<Navigate to="/home" replace />} />
       <Route path="/login" element={<SignUpPage />} />
       <Route path="/signup" element={<SignUpPage />} />
+      <Route path="/track" element={<TrackShipmentPage />} />
       <Route
         path="/onboarding"
         element={

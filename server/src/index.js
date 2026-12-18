@@ -8,6 +8,7 @@ import express from "express";
 import multer from "multer";
 import nodemailer from "nodemailer";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { normalizeTrackCourierResponse, resolveTrackCourier, TRACKCOURIER_COURIERS } from "./trackCourier.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
@@ -24,6 +25,8 @@ const SHADOWFAX_API_TOKEN = process.env.SHADOWFAX_API_TOKEN || "";
 const SHADOWFAX_WEBHOOK_SECRET = process.env.SHADOWFAX_WEBHOOK_SECRET || "";
 const SHADOWFAX_PROVIDER_ID = "sp-shadowfax";
 const SHADOWFAX_FORWARD_COURIER_ID = "shadowfax:forward";
+const TRACKCOURIER_BASE_URL = (process.env.TRACKCOURIER_API_URL || "https://api.trackcourier.io/v1").replace(/\/+$/, "");
+const TRACKCOURIER_API_KEY = process.env.TRACKCOURIER_API_KEY || "";
 const SEED_CREATED_AT = "2026-09-03T00:00:00.000Z";
 const APP_EMAIL = process.env.APP_EMAIL || process.env.SMTP_FROM || process.env.SMTP_USER || "support@logicorp.in";
 const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
@@ -3902,6 +3905,102 @@ function upsertManualShipment(data, order, patch = {}) {
 }
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
+
+function localTrackingResult(order, data) {
+  const events = (data.trackingEvents || [])
+    .filter((event) => String(event.orderId) === String(order.id) || (order.awb && String(event.awb) === String(order.awb)))
+    .map((event) => ({
+      statusText: event.statusText || null,
+      statusCode: event.statusCode || null,
+      location: event.location || null,
+      remarks: event.remarks || null,
+      timestamp: event.eventTimestamp || event.createdAt || null,
+    }));
+  if (!events.length) {
+    events.push({
+      statusText: order.status || "Booked",
+      statusCode: order.status || "booked",
+      location: null,
+      remarks: null,
+      timestamp: order.updatedAt || order.createdAt || null,
+    });
+  }
+  return {
+    found: true,
+    awb: order.awb || null,
+    orderId: order.orderId || order.id || null,
+    status: order.status || null,
+    courierStatus: events[0]?.statusText || null,
+    courier: order.courierName || order.serviceProvider || null,
+    origin: null,
+    destination: order.deliveryAddress?.city || null,
+    weightKg: toNumber(order.chargeableWeight || order.weight) > 100
+      ? toNumber(order.chargeableWeight || order.weight) / 1000
+      : toNumber(order.chargeableWeight || order.weight) || null,
+    events,
+  };
+}
+
+app.get("/api/track/couriers", (_req, res) => {
+  res.json({ couriers: TRACKCOURIER_COURIERS });
+});
+
+app.get("/api/track", async (req, res, next) => {
+  try {
+    const query = String(req.query.q || "").trim();
+    if (!query) return res.status(400).json({ found: false, message: "Enter an AWB number or Order ID." });
+    if (query.length > 128) return res.status(400).json({ found: false, message: "Tracking number is too long." });
+
+    const data = readData();
+    const order = (data.orders || []).find((item) => (
+      [item.id, item.orderId, item.providerOrderId, item.awb].some((value) => value && String(value).toLowerCase() === query.toLowerCase())
+    ));
+    const requestedCourier = resolveTrackCourier(req.query.courier);
+    if (req.query.courier && !requestedCourier) {
+      return res.status(400).json({ found: false, message: "Select a supported courier." });
+    }
+    const courier = requestedCourier || resolveTrackCourier(order?.courierName) || resolveTrackCourier(order?.serviceProvider);
+    const trackingNumber = String(order?.awb || query).trim();
+
+    if (!courier || !trackingNumber || !TRACKCOURIER_API_KEY) {
+      if (order) return res.json(localTrackingResult(order, data));
+      if (!courier) return res.status(400).json({ found: false, message: "Select the courier for this AWB number." });
+      return res.status(503).json({ found: false, message: "Live courier tracking is not configured yet." });
+    }
+
+    const upstream = await axios.get(`${TRACKCOURIER_BASE_URL}/track`, {
+      params: { courier, tracking_number: trackingNumber },
+      headers: { "X-API-Key": TRACKCOURIER_API_KEY, Accept: "application/json" },
+      timeout: 60_000,
+    });
+    const courierDetails = TRACKCOURIER_COURIERS.find((item) => item.slug === courier);
+    return res.json(normalizeTrackCourierResponse(upstream.data, {
+      trackingNumber,
+      orderId: order?.orderId || order?.id || null,
+      courier,
+      courierName: courierDetails?.name,
+      destination: order?.deliveryAddress?.city || null,
+      weightKg: order
+        ? (toNumber(order.chargeableWeight || order.weight) > 100
+          ? toNumber(order.chargeableWeight || order.weight) / 1000
+          : toNumber(order.chargeableWeight || order.weight) || null)
+        : null,
+    }));
+  } catch (err) {
+    if (axios.isAxiosError(err)) {
+      const status = Number(err.response?.status || 502);
+      const upstreamMessage = err.response?.data?.error?.message || err.response?.data?.message || err.response?.data?.error;
+      if (status === 401) return res.status(503).json({ found: false, message: "Live courier tracking credentials are invalid." });
+      if (status === 402) return res.status(503).json({ found: false, message: "Live courier tracking quota is exhausted." });
+      if (status === 404) return res.status(404).json({ found: false, message: "Courier or shipment not found." });
+      return res.status(status >= 400 && status < 500 ? status : 502).json({
+        found: false,
+        message: typeof upstreamMessage === "string" ? upstreamMessage : "The courier tracking service is temporarily unavailable.",
+      });
+    }
+    return next(err);
+  }
+});
 
 app.get("/api/health/config", (_req, res) => {
   res.json({ ok: true, config: providerConfigStatus() });

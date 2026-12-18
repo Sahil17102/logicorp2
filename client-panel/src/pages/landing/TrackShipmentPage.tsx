@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search,
@@ -13,7 +13,12 @@ import {
 } from "lucide-react";
 import { Container, PageHero, CtaBanner } from "@/components/common";
 import { scrollFadeUp, staggeredChild, animationConfig } from "@/config/animations";
-import { trackShipment, type TrackingResult } from "@/lib/publicTrackingApi";
+import {
+  listTrackingCouriers,
+  trackShipment,
+  type TrackingCourier,
+  type TrackingResult,
+} from "@/lib/publicTrackingApi";
 
 /** Pick a timeline icon from a status label. */
 function statusIcon(text: string | null | undefined) {
@@ -72,10 +77,20 @@ const faqs = [
 
 export function TrackShipmentPage() {
   const [awbNumber, setAwbNumber] = useState("");
+  const [courier, setCourier] = useState("");
+  const [couriers, setCouriers] = useState<TrackingCourier[]>([]);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<TrackingResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    listTrackingCouriers()
+      .then((items) => { if (active) setCouriers(items); })
+      .catch(() => { /* The server validates the courier if this optional list cannot load. */ });
+    return () => { active = false; };
+  }, []);
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,14 +100,14 @@ export function TrackShipmentPage() {
     setError(null);
     setResult(null);
     try {
-      const data = await trackShipment(q);
+      const data = await trackShipment(q, courier);
       if (!data.found) {
         setError(data.message ?? "No shipment found for this AWB / Order ID.");
       } else {
         setResult(data);
       }
-    } catch {
-      setError("Something went wrong while fetching tracking. Please try again.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong while fetching tracking. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -126,7 +141,21 @@ export function TrackShipmentPage() {
           }}
           className="max-w-xl mx-auto"
         >
-          <div className="flex gap-2 bg-white rounded-xl border border-border shadow-lg shadow-primary/5 p-2">
+          <div className="flex flex-col sm:flex-row gap-2 bg-white rounded-xl border border-border shadow-lg shadow-primary/5 p-2">
+            <div className="relative sm:w-48 shrink-0">
+              <select
+                value={courier}
+                onChange={(e) => setCourier(e.target.value)}
+                aria-label="Courier"
+                className="w-full h-12 pl-3 pr-8 text-sm text-foreground bg-transparent border border-border-light sm:border-0 rounded-lg outline-none appearance-none"
+              >
+                <option value="">Select courier (all supported)</option>
+                {couriers.map((item) => (
+                  <option key={item.slug} value={item.slug}>{item.name}</option>
+                ))}
+              </select>
+              <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted pointer-events-none" />
+            </div>
             <div className="relative flex-1">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4.5 h-4.5 text-muted pointer-events-none" />
               <input

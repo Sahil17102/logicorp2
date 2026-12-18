@@ -22,8 +22,20 @@ export interface TrackingResult {
   events?: TrackingEvent[];
 }
 
+export interface TrackingCourier {
+  slug: string;
+  name: string;
+}
+
 /** Public shipment lookup by AWB number or Order ID (no auth). */
-export async function trackShipment(query: string): Promise<TrackingResult> {
-  const { data } = await api.get<TrackingResult>("/track", { params: { q: query.trim() } });
+export async function trackShipment(query: string, courier?: string): Promise<TrackingResult> {
+  const { data } = await api.get<TrackingResult>("/track", {
+    params: { q: query.trim(), courier: courier || undefined },
+  });
   return data;
+}
+
+export async function listTrackingCouriers(): Promise<TrackingCourier[]> {
+  const { data } = await api.get<{ couriers: TrackingCourier[] }>("/track/couriers");
+  return data.couriers;
 }

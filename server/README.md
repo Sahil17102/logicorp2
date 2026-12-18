@@ -16,6 +16,8 @@ Required VPS/systemd environment variables:
 - `SHADOWFAX_API_TOKEN`
 - `SHADOWFAX_API_URL` optional, defaults to `https://dale.shadowfax.in/api`
 - `SHADOWFAX_WEBHOOK_SECRET` optional, must match the callback auth header if set
+- `TRACKCOURIER_API_KEY` TrackCourier.io API key used by the public multi-courier tracker
+- `TRACKCOURIER_API_URL` optional, defaults to `https://api.trackcourier.io/v1`
 - `APP_EMAIL` sender/support email shown in seeded data
 - `SMTP_USER` Gmail/Google Workspace email used for OTP emails
 - `SMTP_PASS` Gmail app password for `SMTP_USER`
