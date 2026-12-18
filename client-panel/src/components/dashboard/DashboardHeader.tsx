@@ -108,7 +108,10 @@ export function DashboardHeader({ onMobileMenuOpen, sidebarCollapsed, onToggleSi
     if (e.key === "ArrowDown") { e.preventDefault(); setSelectedIdx((p) => Math.min(p + 1, results.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setSelectedIdx((p) => Math.max(p - 1, -1)); }
     else if (e.key === "Enter" && selectedIdx >= 0 && results[selectedIdx]) {
-      e.preventDefault(); navigate(`/orders/${results[selectedIdx].id}`); setSearchOpen(false);
+      const result = results[selectedIdx];
+      e.preventDefault(); navigate(`/tools/order-tracking?mode=awb&q=${encodeURIComponent(result.awb || result.orderId)}`); setSearchOpen(false);
+    } else if (e.key === "Enter" && query.trim()) {
+      e.preventDefault(); navigate(`/tools/order-tracking?mode=awb&q=${encodeURIComponent(query.trim())}`); setSearchOpen(false);
     }
   };
 
@@ -146,7 +149,7 @@ export function DashboardHeader({ onMobileMenuOpen, sidebarCollapsed, onToggleSi
                 transition={{ duration: 0.15 }}
                 onClick={() => setSearchOpen(true)}
                 className="p-2 rounded-lg hover:bg-background text-muted hover:text-foreground transition-colors"
-                title="Search orders (⌘K)"
+                title="Search and track orders (Ctrl+K)"
               >
                 <Search className="w-[18px] h-[18px]" />
               </motion.button>
@@ -195,7 +198,7 @@ export function DashboardHeader({ onMobileMenuOpen, sidebarCollapsed, onToggleSi
                     {results.map((r, idx) => (
                       <Link
                         key={r.id}
-                        to={`/orders/${r.id}`}
+                        to={`/tools/order-tracking?mode=awb&q=${encodeURIComponent(r.awb || r.orderId)}`}
                         onClick={() => setSearchOpen(false)}
                         className={`flex items-center gap-3 px-3 py-2.5 no-underline transition-colors ${idx === selectedIdx ? "bg-primary/[0.06]" : "hover:bg-primary/[0.04]"}`}
                       >
@@ -214,7 +217,13 @@ export function DashboardHeader({ onMobileMenuOpen, sidebarCollapsed, onToggleSi
                 ) : searching ? (
                   <div className="flex items-center justify-center py-6"><Loader2 className="w-4 h-4 text-muted animate-spin" /></div>
                 ) : (
-                  <div className="py-6 text-center"><p className="text-xs text-muted">No results for &ldquo;{query}&rdquo;</p></div>
+                  <button
+                    type="button"
+                    onClick={() => { navigate(`/tools/order-tracking?mode=awb&q=${encodeURIComponent(query.trim())}`); setSearchOpen(false); }}
+                    className="w-full py-5 px-4 text-center hover:bg-primary/[0.04] transition-colors"
+                  >
+                    <p className="text-xs text-muted">No saved order found. Track &ldquo;{query}&rdquo; anyway</p>
+                  </button>
                 )}
               </motion.div>
             )}

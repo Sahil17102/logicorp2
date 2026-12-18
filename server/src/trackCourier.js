@@ -98,3 +98,19 @@ export function normalizeTrackCourierResponse(payload, context = {}) {
     })),
   };
 }
+
+export function toInternalTrackingEvents(result, context = {}) {
+  if (!result?.found || !Array.isArray(result.events)) return [];
+  return result.events.map((event, index) => ({
+    id: `trackcourier-${context.orderId || context.trackingNumber || "shipment"}-${index}`,
+    orderId: context.orderId || null,
+    awb: context.trackingNumber || result.awb || "",
+    statusCode: event.statusCode || result.status || "in_transit",
+    statusText: event.statusText || result.courierStatus || result.status || "In transit",
+    location: event.location || null,
+    remarks: event.remarks || null,
+    eventTimestamp: event.timestamp || null,
+    createdAt: event.timestamp || null,
+    source: "trackcourier",
+  }));
+}

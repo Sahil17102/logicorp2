@@ -8,7 +8,7 @@ import express from "express";
 import multer from "multer";
 import nodemailer from "nodemailer";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { normalizeTrackCourierResponse, resolveTrackCourier, TRACKCOURIER_COURIERS } from "./trackCourier.js";
+import { normalizeTrackCourierResponse, resolveTrackCourier, toInternalTrackingEvents, TRACKCOURIER_COURIERS } from "./trackCourier.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
@@ -3941,6 +3941,32 @@ function localTrackingResult(order, data) {
   };
 }
 
+async function liveTrackCourierEvents(order) {
+  const courier = resolveTrackCourier(order?.courierName) || resolveTrackCourier(order?.serviceProvider);
+  const trackingNumber = String(order?.awb || "").trim();
+  if (!TRACKCOURIER_API_KEY || !courier || !trackingNumber) return null;
+  try {
+    const upstream = await axios.get(`${TRACKCOURIER_BASE_URL}/track`, {
+      params: { courier, tracking_number: trackingNumber },
+      headers: { "X-API-Key": TRACKCOURIER_API_KEY, Accept: "application/json" },
+      timeout: 60_000,
+    });
+    const courierDetails = TRACKCOURIER_COURIERS.find((item) => item.slug === courier);
+    const normalized = normalizeTrackCourierResponse(upstream.data, {
+      trackingNumber,
+      orderId: order.id,
+      courier,
+      courierName: courierDetails?.name,
+      destination: order.deliveryAddress?.city || null,
+    });
+    const events = toInternalTrackingEvents(normalized, { trackingNumber, orderId: order.id });
+    return events.length ? events : null;
+  } catch {
+    // Keep saved/provider tracking available during an upstream outage or quota issue.
+    return null;
+  }
+}
+
 app.get("/api/track/couriers", (_req, res) => {
   res.json({ couriers: TRACKCOURIER_COURIERS });
 });
@@ -4589,6 +4615,8 @@ app.get("/api/orders/:id/tracking", async (req, res, next) => {
       writeData(data);
       return res.json(tracking.events);
     }
+    const liveEvents = await liveTrackCourierEvents(order);
+    if (liveEvents) return res.json(liveEvents);
     const savedEvents = (data.trackingEvents || []).filter((event) => (
       String(event.orderId) === String(order.id) || String(event.awb) === String(order.awb)
     ));
@@ -5097,6 +5125,8 @@ app.get("/api/admin/orders/:id/tracking", async (req, res, next) => {
       const tracking = await shadowfaxTracking(order);
       return res.json(tracking.events);
     }
+    const liveEvents = await liveTrackCourierEvents(order);
+    if (liveEvents) return res.json(liveEvents);
     return res.json((data.trackingEvents || []).filter((event) => String(event.orderId) === String(order.id) || String(event.awb) === String(order.awb)));
   } catch (err) {
     return next(err);

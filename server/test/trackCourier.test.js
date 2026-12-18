@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   normalizeTrackCourierResponse,
   resolveTrackCourier,
+  toInternalTrackingEvents,
   TRACKCOURIER_COURIERS,
 } from "../src/trackCourier.js";
 
@@ -52,4 +53,24 @@ test("returns a safe not-found result when the courier has no record", () => {
     found: false,
     message: "The courier has no record of this tracking number yet.",
   });
+});
+
+test("converts live checkpoints into the tracking shape used across seller and admin panels", () => {
+  const events = toInternalTrackingEvents({
+    found: true,
+    awb: "51998693515",
+    status: "delivered",
+    events: [{
+      statusText: "Shipment Delivered",
+      statusCode: "delivered",
+      location: "Delhi",
+      timestamp: "2026-12-18T12:30:00.000Z",
+    }],
+  }, { orderId: "order-1", trackingNumber: "51998693515" });
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].orderId, "order-1");
+  assert.equal(events[0].awb, "51998693515");
+  assert.equal(events[0].source, "trackcourier");
+  assert.equal(events[0].statusCode, "delivered");
 });

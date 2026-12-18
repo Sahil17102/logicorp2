@@ -128,7 +128,15 @@ export function OrderTrackingPage() {
       {searchMutation.isPending && <Loading tip="Searching orders..." />}
 
       {searchMutation.data && searchMutation.data.orders.length === 0 && (
-        <EmptyState description="No orders found matching your search. Try a different search term." />
+        <div className="bg-background-elevated border border-border rounded-xl p-6 text-center">
+          <EmptyState description="No saved order found in this seller account." />
+          <Link
+            to={`/track?q=${encodeURIComponent(query.trim())}`}
+            className="inline-flex mt-3 text-sm font-semibold text-primary hover:underline"
+          >
+            Track this AWB across all supported couriers →
+          </Link>
+        </div>
       )}
 
       {searchMutation.data && searchMutation.data.orders.length > 0 && !selectedOrderId && (

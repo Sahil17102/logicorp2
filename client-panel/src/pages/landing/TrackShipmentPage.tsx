@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useSearchParams } from "react-router-dom";
 import {
   Search,
   Package,
@@ -76,8 +77,9 @@ const faqs = [
 
 
 export function TrackShipmentPage() {
-  const [awbNumber, setAwbNumber] = useState("");
-  const [courier, setCourier] = useState("");
+  const [searchParams] = useSearchParams();
+  const [awbNumber, setAwbNumber] = useState(searchParams.get("q") ?? "");
+  const [courier, setCourier] = useState(searchParams.get("courier") ?? "");
   const [couriers, setCouriers] = useState<TrackingCourier[]>([]);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -91,6 +93,11 @@ export function TrackShipmentPage() {
       .catch(() => { /* The server validates the courier if this optional list cannot load. */ });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    setAwbNumber(searchParams.get("q") ?? "");
+    setCourier(searchParams.get("courier") ?? "");
+  }, [searchParams]);
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
