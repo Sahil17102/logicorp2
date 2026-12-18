@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   MapPin,
   PackageOpen,
+  PackagePlus,
   PenSquare,
   PenTool,
   Receipt,
@@ -73,6 +74,7 @@ export const sidebarConfig: SidebarEntry[] = [
     icon: PackageOpen,
     items: [
       { label: "Orders", path: "/orders", icon: PackageOpen },
+      { label: "Assisted Booking", path: "/orders/assisted-booking", icon: PackagePlus },
       { label: "Failed Deliveries (NDR)", path: "/ops/ndr", icon: AlertTriangle },
       { label: "Returns (RTO)", path: "/ops/rto", icon: Undo2 },
       { label: "Order Tracking", path: "/order-tracking", icon: Search },

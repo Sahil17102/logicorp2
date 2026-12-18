@@ -869,7 +869,7 @@ function setKycForUser(data, user, kyc) {
 function allSellers(data = readData()) {
   const users = authUsers(data);
   const sellers = users.map((user) => sellerFromUser(user, data));
-  if (!sellers.length) return [sellerFromUser(defaultSeller(), data)];
+  if (!sellers.length) return [defaultSeller()];
   return sellers;
 }
 
@@ -3468,7 +3468,7 @@ function adjustWallet(userId, payload) {
     type,
     reason: payload.reason || "admin_credit",
     ref: `LGC-WLT-${Date.now().toString().slice(-8)}`,
-    meta: { notes: payload.notes || "", source: "admin_adjustment" },
+    meta: { notes: payload.notes || "", source: payload.source || "admin_adjustment" },
     createdAt: nowIso(),
   };
   data.walletTransactions = [transaction, ...(data.walletTransactions || [])];
@@ -4301,18 +4301,21 @@ app.get("/api/kyc/document/:documentKey/:fileName", async (req, res, next) => {
   }
 });
 
-app.get("/api/pickup-addresses", (_req, res) => {
-  res.json({ addresses: ensurePickupSeed(readData()).pickupAddresses });
+app.get("/api/pickup-addresses", (req, res) => {
+  const data = ensurePickupSeed(readData());
+  const requestUser = userFromRequest(req, data);
+  res.json({ addresses: data.pickupAddresses.filter((item) => item.userId === requestUser.id) });
 });
 
 app.post("/api/pickup-addresses", async (req, res, next) => {
   try {
     const data = ensurePickupSeed(readData());
+    const requestUser = userFromRequest(req, data);
     const address = {
       ...req.body,
       id: `pickup-${Date.now()}`,
-      userId: "demo-client-user",
-      isPrimary: data.pickupAddresses.length === 0,
+      userId: requestUser.id,
+      isPrimary: !data.pickupAddresses.some((item) => item.userId === requestUser.id),
       addressType: "pickup",
       isActive: true,
       createdAt: nowIso(),
@@ -4364,11 +4367,8 @@ app.post("/api/rates/b2b/available", async (req, res) => {
   }
 });
 
-app.post("/api/orders", async (req, res, next) => {
-  try {
-    const requestData = readData();
-    const requestUser = userFromRequest(req, requestData);
-    const orderPayload = normalizeOrderCreatePayload(req.body);
+async function createOrderForUser(rawPayload, requestUser, requestData = readData(), orderMeta = {}) {
+    const orderPayload = normalizeOrderCreatePayload(rawPayload);
     const selectedCourierId = normalizeCourierId(orderPayload.courierId);
     if (selectedCourierId.startsWith("manual-courier-")) {
       const data = ensureManualCourierStore(requestData);
@@ -4405,6 +4405,7 @@ app.post("/api/orders", async (req, res, next) => {
           awb: localAwb,
         }),
         userId: requestUser.id,
+        ...orderMeta,
       };
       upsertManualShipment(data, order, {
         courierId: courier.id,
@@ -4429,18 +4430,18 @@ app.post("/api/orders", async (req, res, next) => {
       }, ...(data.trackingEvents || [])].slice(0, 2000);
       data.orders = [order, ...(data.orders || []).filter((item) => item.id !== order.id)];
       writeData(data);
-      return res.json({ order });
+      return { order };
     }
     if (isShadowfaxCourierSelection(orderPayload)) {
       const { result, pickupAddressId } = await createShadowfaxOrder(orderPayload);
       const order = { ...orderFromPayload(orderPayload, result, pickupAddressId, {
         serviceProvider: "shadowfax",
         courierName: "Shadowfax",
-      }), userId: requestUser.id };
+      }), userId: requestUser.id, ...orderMeta };
       const data = readData();
       data.orders = [order, ...data.orders.filter((item) => item.id !== order.id)];
       writeData(data);
-      return res.json({ order });
+      return { order };
     }
 
     const providerAddressIds = await resolveProviderAddressIds(orderPayload.pickupAddressId, orderPayload.orderType);
@@ -4454,17 +4455,24 @@ app.post("/api/orders", async (req, res, next) => {
         const message = messageFromProviderData(providerResult) || "Teampafex order creation failed";
         throw Object.assign(new Error(message), { status: 400, providerData: providerResult });
       }
-      const order = { ...orderFromPayload(orderPayload, reconciled, providerAddressIds.pickupAddressId), userId: requestUser.id };
+      const order = { ...orderFromPayload(orderPayload, reconciled, providerAddressIds.pickupAddressId), userId: requestUser.id, ...orderMeta };
       const data = readData();
       data.orders = [order, ...data.orders.filter((item) => item.id !== order.id)];
       writeData(data);
-      return res.json({ order, warning: "Teampafex returned a failed response, but the order was found and saved locally." });
+      return { order, warning: "Teampafex returned a failed response, but the order was found and saved locally." };
     }
-    const order = { ...orderFromPayload(orderPayload, providerResult, providerAddressIds.pickupAddressId), userId: requestUser.id };
+    const order = { ...orderFromPayload(orderPayload, providerResult, providerAddressIds.pickupAddressId), userId: requestUser.id, ...orderMeta };
     const data = readData();
     data.orders = [order, ...data.orders.filter((item) => item.id !== order.id)];
     writeData(data);
-    res.json({ order });
+    return { order };
+}
+
+app.post("/api/orders", async (req, res, next) => {
+  try {
+    const requestData = readData();
+    const requestUser = userFromRequest(req, requestData);
+    res.json(await createOrderForUser(req.body, requestUser, requestData));
   } catch (err) {
     next(err);
   }
@@ -5083,6 +5091,139 @@ app.post("/api/admin/manual-shipments/:id/reconcile", (req, res) => {
   return res.json({ message: "AWB reconciliation saved", shipment: manualShipmentRow(order, data) });
 });
 
+function approvedAssistedSeller(data, sellerId) {
+  const seller = allSellers(data).find((item) => item.id === String(sellerId || ""));
+  if (!seller) throw Object.assign(new Error("Seller not found."), { status: 404 });
+  if (!seller.isActive || seller.kycStatus !== "approved") {
+    throw Object.assign(new Error("Only active, KYC-approved sellers can use assisted booking."), { status: 400 });
+  }
+  return seller;
+}
+
+function warehousesForSeller(data, sellerId) {
+  return (ensurePickupSeed(data).pickupAddresses || []).filter((item) => (
+    item.userId === sellerId && item.isActive !== false
+  ));
+}
+
+async function assistedRatesForSeller(seller, payload) {
+  const rateParams = { ...payload, orderType: "B2C", plan: seller.plan || "basic" };
+  const adminRates = b2cRatesFromAdminPricing(rateParams);
+  try {
+    const providerRates = await shippingRates(rateParams, "B2C");
+    return bookableB2cRates(providerRates, adminRates, rateParams);
+  } catch {
+    return adminRates.length ? adminRates : fallbackB2cRates(rateParams);
+  }
+}
+
+app.get("/api/admin/assisted-booking", (req, res) => {
+  const data = ensureWalletSeed(ensurePickupSeed(readData()));
+  const search = String(req.query.search || "").trim().toLowerCase();
+  let sellers = allSellers(data).filter((item) => item.isActive && item.kycStatus === "approved");
+  if (search) {
+    sellers = sellers.filter((item) => [item.name, item.businessName, item.email, item.phone]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(search)));
+  }
+  const assistedOrders = (data.orders || []).filter((item) => item.assistedBooking === true);
+  const recentCutoff = Date.now() - (7 * 24 * 60 * 60 * 1000);
+  return res.json({
+    sellers: sellers.map((seller) => ({ ...seller, wallet: walletForUser(seller.id, data) })),
+    stats: {
+      total: assistedOrders.length,
+      recent: assistedOrders.filter((order) => new Date(order.createdAt).getTime() >= recentCutoff).length,
+      delivered: assistedOrders.filter((order) => order.status === "delivered").length,
+    },
+    orders: assistedOrders
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, 10),
+  });
+});
+
+app.get("/api/admin/assisted-booking/sellers/:sellerId/warehouses", (req, res, next) => {
+  try {
+    const data = ensurePickupSeed(readData());
+    const seller = approvedAssistedSeller(data, req.params.sellerId);
+    return res.json({ seller, wallet: walletForUser(seller.id, data), addresses: warehousesForSeller(data, seller.id) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post("/api/admin/assisted-booking/rates", async (req, res, next) => {
+  try {
+    const data = ensurePickupSeed(readData());
+    const seller = approvedAssistedSeller(data, req.body?.sellerId);
+    const warehouse = warehousesForSeller(data, seller.id).find((item) => item.id === req.body?.pickupAddressId);
+    if (!warehouse) throw Object.assign(new Error("Select one of this seller's active warehouses."), { status: 400 });
+    const rates = await assistedRatesForSeller(seller, {
+      ...req.body,
+      origin: warehouse.pincode,
+      destination: req.body?.destination,
+    });
+    return res.json({ success: true, data: rates, sellerPlan: seller.plan, wallet: walletForUser(seller.id, data) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post("/api/admin/assisted-booking/orders", async (req, res, next) => {
+  try {
+    const data = ensureWalletSeed(ensurePickupSeed(readData()));
+    const seller = approvedAssistedSeller(data, req.body?.sellerId);
+    const warehouse = warehousesForSeller(data, seller.id).find((item) => item.id === req.body?.pickupAddressId);
+    if (!warehouse) throw Object.assign(new Error("Select one of this seller's active warehouses."), { status: 400 });
+
+    const orderPayload = normalizeOrderCreatePayload({
+      ...req.body,
+      orderId: String(req.body?.orderId || `LGC-${Date.now()}`),
+      orderType: "B2C",
+      origin: warehouse.pincode,
+    });
+    const rates = await assistedRatesForSeller(seller, {
+      origin: warehouse.pincode,
+      destination: orderPayload.pincode,
+      weight: orderPayload.weight,
+      length: orderPayload.length,
+      breadth: orderPayload.breadth,
+      height: orderPayload.height,
+      paymentType: orderPayload.paymentType,
+      orderAmount: orderPayload.orderAmount,
+    });
+    const selectedRate = rates.find((item) => String(item.courierId) === String(orderPayload.courierId));
+    if (!selectedRate) throw Object.assign(new Error("Selected courier is no longer available. Check rates again."), { status: 400 });
+    const shippingCharge = round(toNumber(selectedRate.rate?.totalCharge));
+    const wallet = walletForUser(seller.id, data);
+    if (wallet.balance < shippingCharge) {
+      throw Object.assign(new Error(`Insufficient seller wallet balance. Required INR ${shippingCharge.toFixed(2)}, available INR ${wallet.balance.toFixed(2)}.`), { status: 400 });
+    }
+
+    const result = await createOrderForUser({
+      ...orderPayload,
+      courierName: selectedRate.name,
+      serviceProvider: selectedRate.serviceProvider,
+      rate: selectedRate.rate,
+    }, seller, data, {
+      assistedBooking: true,
+      bookedBy: "admin",
+      assistedSellerId: seller.id,
+    });
+    const debit = shippingCharge > 0
+      ? adjustWallet(seller.id, {
+        type: "debit",
+        amount: shippingCharge,
+        reason: "assisted_booking",
+        notes: `Shipping charge for ${result.order.orderId}`,
+        source: "assisted_booking",
+      })
+      : { wallet: walletForUser(seller.id), transaction: null };
+    return res.json({ ...result, wallet: debit.wallet, walletTransaction: debit.transaction });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 app.get("/api/admin/dashboard", async (req, res) => {
   const orders = await currentOrders();
   res.json(buildAdminDashboard(orders, req.query));
@@ -5310,8 +5451,9 @@ app.post("/api/admin/kyc/:id/document/:key/approve", (req, res) => {
   res.json({ success: true, kyc });
 });
 
-app.get("/api/admin/users/:userId/pickup-addresses", (_req, res) => {
-  res.json({ addresses: ensurePickupSeed(readData()).pickupAddresses });
+app.get("/api/admin/users/:userId/pickup-addresses", (req, res) => {
+  const data = ensurePickupSeed(readData());
+  res.json({ addresses: warehousesForSeller(data, req.params.userId) });
 });
 
 app.get("/api/admin/locations", async (req, res) => {

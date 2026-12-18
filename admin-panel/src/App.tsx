@@ -30,6 +30,7 @@ import NotificationsInboxPage from "@/features/notifications";
 import AccountSettingsPage from "@/features/account";
 import ManualCouriersPage from "@/features/manual-couriers";
 import ManualShipmentsPage from "@/features/manual-couriers/ShipmentsPage";
+import AssistedBookingPage from "@/features/assisted-booking";
 
 export default function App() {
   return (
@@ -44,6 +45,7 @@ export default function App() {
 
         {/* Orders & Reports */}
         <Route path="orders" element={<OrdersPage />} />
+        <Route path="orders/assisted-booking" element={<AssistedBookingPage />} />
         <Route path="orders/:id" element={<OrderDetailPage />} />
         <Route path="reports" element={<ReportsPage />} />
 
