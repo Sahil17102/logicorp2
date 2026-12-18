@@ -1456,12 +1456,13 @@ async function updateStoredShadowfaxCredentials(type, credentials) {
 function ensurePickupSeed(data) {
   if (data.pickupAddresses?.length) {
     const users = authUsers(data);
-    if (users.length === 1 && !data.pickupAddresses.some((item) => item.userId === users[0].id)) {
+    const approvedUsers = users.filter((user) => sellerFromUser(user, data).kycStatus === "approved");
+    if (approvedUsers.length === 1 && !data.pickupAddresses.some((item) => item.userId === approvedUsers[0].id)) {
       let changed = false;
       data.pickupAddresses = data.pickupAddresses.map((item) => {
         if (item.userId && item.userId !== defaultSeller().id) return item;
         changed = true;
-        return { ...item, userId: users[0].id, updatedAt: nowIso() };
+        return { ...item, userId: approvedUsers[0].id, updatedAt: nowIso() };
       });
       if (changed) return writeData(data);
     }
