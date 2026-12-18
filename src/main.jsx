@@ -407,6 +407,9 @@ function Hero() {
           <a className="button secondary" href="#calculator">
             Check a live rate
           </a>
+          <a className="button secondary" href={TRACK_SHIPMENT_URL}>
+            <PackageCheck size={18} /> Track shipment
+          </a>
         </div>
         <div className="hero-stats">
           <p>
